@@ -10,15 +10,22 @@ final class SystemBridge {
     /// 是否处于 UI 演示模式（真机正常启动恒为 false）
     let isDemoMode: Bool
 
+    // PLD 硬件分路功率读取器与离电 GPU 节能事务状态机
+    private var pldReader = PLDReader()
+    private var batteryGPU = BatteryGPU()
+
+    var gpuNeedsRestore: Bool { batteryGPU.needsRestore }
+
     // 演示模式虚拟状态（仅在 isDemoMode == true 时使用）
     private var demoTick: Int = 0
+    private var demoPldStamp: UInt64 = 41_450_000_000
     private var demoBatteryLimitStop: Int = 85
     private var demoBatteryLimitResume: Int = 80
     private var demoEcMode: EcFanMode = .quiet
     private var demoEcTempC: Double = 47.0
     private var demoSocTempC: Double = 51.0
     private var demoFanRpm: Int = 0
-    private var demoCpuGov: Int = 0
+    private var demoCpuGov: Int = 3
     private var demoCpuKhz: Int = 1670400
     private var demoInputBoost: Int = 0
     private var demoDdrFloor: Int = 0
@@ -68,6 +75,7 @@ final class SystemBridge {
         result.voltageMv = intValue(props["Voltage"]) ?? 0
         result.instantAmperageMa = signed32IntValue(props["InstantAmperage"]) ?? 0
         result.cycleCount = intValue(props["CycleCount"]) ?? 0
+        result.powerSourceKnown = boolValue(props["ExternalConnected"]) != nil
         result.externalConnected = boolValue(props["ExternalConnected"]) ?? false
         result.isCharging = boolValue(props["IsCharging"]) ?? false
         result.fullyCharged = boolValue(props["FullyCharged"]) ?? false
@@ -120,6 +128,50 @@ final class SystemBridge {
         return result
     }
 
+    // MARK: - Yoga PLD 分路功耗、离电 GPU 节能与 CSV 扩展计数器
+
+    func applyBatteryGPU(_ enabled: Bool) -> String {
+        if isDemoMode {
+            return enabled ? "离电 GPU 节能已生效（演示）" : "插电保留系统策略（演示）"
+        }
+        return batteryGPU.update(onBattery: enabled, read: readSysctlInt, write: writeSysctlInt)
+    }
+
+    func resetPLD() {
+        pldReader = PLDReader()
+    }
+
+    /// 读取最新一帧有效 Yoga PLD 硬件分路功耗（仅在硬件时间戳递增时返回非空）
+    func nextPLD() -> PLDSample? {
+        if isDemoMode {
+            return makeDemoPLDSample()
+        }
+        guard let line = readSysctlString("debug.x1e_power") else { return nil }
+        return pldReader.next(line)
+    }
+
+    /// 仅在 CSV 录制时采集扩展诊断计数器（VPU 编解码、簇空闲使能、OLED 刷新率与亮度）
+    func captureCounters() -> [String] {
+        func field(_ line: String, _ key: String) -> String {
+            let token = line.split(separator: " ").first { $0.hasPrefix(key + "=") }
+            return token.flatMap { UInt64($0.dropFirst(key.count + 1)) }.map(String.init) ?? ""
+        }
+        if isDemoMode {
+            return ["0", "1", "1", "90000", "48"]
+        }
+        let vpu = readSysctlString("debug.x1e_vpu_status") ?? ""
+        let idle = readSysctlString("machdep.x1e_cluster_idle") ?? ""
+        var result = [field(vpu, "enc"), field(vpu, "dec"), field(idle, "enabled"), "", ""]
+        if let display = matchingService(named: "AppleParavirtDisplay") {
+            defer { IOObjectRelease(display) }
+            let hz = IORegistryEntryCreateCFProperty(display, "X1EDpuPanelMilliHz" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            let oled = IORegistryEntryCreateCFProperty(display, "X1EOledBrightness" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            result[3] = (hz as? NSNumber)?.stringValue ?? ""
+            result[4] = field(oled as? String ?? "", "pct")
+        }
+        return result
+    }
+
     // MARK: - 散热与 CPU/GPU 遥测读取（纯 sysctlbyname）
 
     func readThermalTelemetry() -> ThermalTelemetry {
@@ -155,19 +207,21 @@ final class SystemBridge {
         t.gpuOppLock = Int(readSysctlInt("debug.x1e_gpu_opp_lock") ?? 0)
         t.gpuSlumberMode = Int(readSysctlInt("debug.x1e_gpu_slumber") ?? 0)
 
-        // 自动探测未来内核可能新增的硬件 CPU/SoC 功率节点（单位 mW）
+        t.idle = IdleStatus(readSysctlString("machdep.x1e_idle") ?? "")
+        if let raw = readSysctlString("debug.x1e_memlat_status") {
+            t.memoryRequests = raw.split(separator: " ").filter {
+                $0.hasPrefix("ddr=[") || $0.hasPrefix("llcc=[")
+            }.joined(separator: " ")
+        }
         t.hardwareCpuPowerMw = readHardwareCpuPowerMw()
 
         return t
     }
 
-    /// 探测内核是否暴露硬件级 CPU 功率（mW）
+    /// 探测内核是否暴露硬件级纯 CPU 功率（mW，不再混用 SoC 整包功率）
     func readHardwareCpuPowerMw() -> Int? {
         if let cpuMw = readSysctlInt("debug.x1e_cpu_power_mw"), cpuMw > 0 {
             return Int(cpuMw)
-        }
-        if let socMw = readSysctlInt("debug.x1e_soc_power_mw"), socMw > 0 {
-            return Int(socMw)
         }
         return nil
     }
@@ -175,7 +229,6 @@ final class SystemBridge {
     /// 演示模式下的模拟 12 核负载快照（与虚拟热力波形联动）
     func makeDemoCpuLoadSnapshot() -> CpuLoadSnapshot {
         let phase = Double(demoTick)
-        // 周期性制造办公微波动 + 偶尔的高负载爬坡，便于直观验证功率曲线与 S0/S1/S2 跃升
         let wave = 14.0 + 10.0 * sin(phase * 0.16) + 6.0 * cos(phase * 0.43)
         let burstCycle = demoTick % 36
         let burst: Double
@@ -253,14 +306,12 @@ final class SystemBridge {
                 return
             }
 
-            // 1. 尝试通过免密 sudo 执行
             let sudoRes = self.executeBatterySetViaPasswordlessSudo(preset)
             if sudoRes.exitCode == 0 {
                 DispatchQueue.main.async { completion(.success(sudoRes.output)) }
                 return
             }
 
-            // 2. 免密未配置或失效时，回退系统管理员权限弹窗（如开启非 80% 限充则一次性合并执行两次写入防 powerd 覆写）
             let cmd: String
             if preset == .limit100 || preset.rawValue == 80 {
                 cmd = "\(Self.batterySetToolPath) \(arg)"
@@ -285,7 +336,6 @@ final class SystemBridge {
 
     // MARK: - 散热静音情景预设与参数微调（均具有 CTLFLAG_ANYBODY，直接 sysctlbyname 生效）
 
-    /// 应用预设情景模式（不改变用户手动试验开关 gpu_slumber，除非切回原厂默认时一并归 0 保稳）
     func applyThermalProfile(_ profile: ThermalProfilePreset) -> [String] {
         let pairs: [(String, Int32)]
         switch profile {
@@ -323,7 +373,6 @@ final class SystemBridge {
             demoEcMode = profile.pairedEcMode
             return []
         }
-        // 若当前内核支持硬件 EC 档位切换，同步下发对应 0x82 固件曲线
         if readSysctlInt("debug.x1e_ec_mode") != nil {
             if !setEcFanMode(profile.pairedEcMode) {
                 errors.append("debug.x1e_ec_mode=\(profile.pairedEcMode.rawValue)")
@@ -371,11 +420,13 @@ final class SystemBridge {
     // MARK: - 诊断快照导出
 
     func buildDiagnosticSnapshot(
+        strategy: ControlStrategy,
+        policyNote: String,
         battery b: BatteryTelemetry,
         thermal t: ThermalTelemetry,
         power: CpuPowerSnapshot,
         powerStats: PowerWindowStats,
-        autoModeNote: String = "关闭（手动模式）",
+        autoModeNote: String = "关闭",
         ecAssistNote: String = "待命",
         cpuSnapshot: CpuLoadSnapshot? = nil
     ) -> String {
@@ -384,7 +435,7 @@ final class SystemBridge {
         let tsensStr = isDemoMode ? "demo_simulated" : (readSysctlString("debug.x1e_tsens") ?? "-")
         let clustersStr = isDemoMode ? "demo_simulated" : (readSysctlString("debug.x1e_cpufreq_clusters") ?? "-")
         let slumberStr = isDemoMode ? "demo_simulated" : (readSysctlString("debug.x1e_gpu_slumber_stats") ?? "-")
-        let memlatStr = isDemoMode ? "demo_simulated" : (readSysctlString("debug.x1e_memlat_status") ?? "-")
+        let memlatStr = isDemoMode ? t.memoryRequests : (readSysctlString("debug.x1e_memlat_status") ?? "-")
         let rawBattLimit = isDemoMode ? Int32(b.limitStopSoc * 100 + b.limitResumeSoc) : (readSysctlInt("debug.x1e_batt_limit") ?? -1)
         let ecModeDesc = EcFanMode(rawValue: Int32(t.ecModeRaw))?.shortLabel ?? "\(t.ecModeRaw)"
         let cpuLoadLine: String
@@ -397,16 +448,27 @@ final class SystemBridge {
         } else {
             cpuLoadLine = "-"
         }
-        let sysBattLine = power.batterySystemWatts.map { String(format: "%.2f W", $0) } ?? "不适用（外接电源）"
+        let sysSourceTag = power.displayPld.map { "PLD \($0.window)" } ?? "电池放电"
+        let sysBattLine = power.batterySystemWatts.map { String(format: "%.2f W", $0) } ?? "不适用（外接电源且无 PLD）"
+        let usbLine: String
+        if let pld = power.displayPld {
+            let usbIn = pld.usbIn >= 0 ? String(format: "%.2f W", Double(pld.usbIn) / 1000.0) : "-"
+            let usbOut = pld.usbOut >= 0 ? String(format: "%.2f W", Double(pld.usbOut) / 1000.0) : "-"
+            usbLine = "USB 输入 \(usbIn) | USB 输出 \(usbOut) | stamp=\(pld.stamp)"
+        } else {
+            usbLine = "无有效 PLD 帧"
+        }
 
         return """
-        === X1EControlBar v1.4.0 诊断快照 (\(ts)) ===
-        [CPU 实时功率与曲线]
-        功率来源: \(power.source.rawValue)\(power.batteryClamped ? "（已按离电整机功耗自校验）" : "")
-        当前 CPU 功率: \(String(format: "%.2f", power.totalWatts)) W（动态 \(String(format: "%.2f", power.dynamicWatts)) W + 静态漏电 \(String(format: "%.2f", power.staticWatts)) W）
+        === X1EControlBar v1.5.0 诊断快照 (\(ts)) ===
+        [策略与功耗概览]
+        当前策略: \(strategy.shortTitle) (\(policyNote))
+        功率来源: \(power.source.rawValue)\(power.pldHeld ? "（短保持帧）" : "")\(power.batteryClamped ? "（已按整机功耗自校验）" : "")
+        当前 CPU 功率: \(String(format: "%.2f", power.totalWatts)) W (动态 \(String(format: "%.2f", power.dynamicWatts)) W + 静态 \(String(format: "%.2f", power.staticWatts)) W)
         三簇功率分解: c0 \(String(format: "%.2f", power.clusterWatts[0])) W | c1 \(String(format: "%.2f", power.clusterWatts[1])) W | c2 \(String(format: "%.2f", power.clusterWatts[2])) W
         窗口统计: 均值 \(String(format: "%.2f", powerStats.averageWatts)) W | 峰值 \(String(format: "%.2f", powerStats.peakWatts)) W | 样本数 \(powerStats.sampleCount)
-        离电整机参考功耗: \(sysBattLine)
+        整机参考 (\(sysSourceTag)): \(sysBattLine) | \(usbLine)
+        PSCI 空闲态: \(t.idle.state) \(t.idle.status) ok=\(t.idle.ok) err=\(t.idle.errors)
 
         [电池状态]
         电量: \(b.percent)% (\(b.currentCapMah)/\(b.maxCapMah) mAh, 设计 \(b.designCapMah) mAh, 健康 \(b.healthPercent)%, 循环 \(b.cycleCount))
@@ -422,13 +484,35 @@ final class SystemBridge {
         温度遥测 (debug.x1e_tsens): \(tsensStr)
         CPU 频点 (debug.x1e_cpufreq_clusters): \(clustersStr)
         GPU 状态 (debug.x1e_gpu_slumber_stats): \(slumberStr)
-        内存频点 (debug.x1e_memlat_status): \(memlatStr)
+        内存带宽 (debug.x1e_memlat_status): \(memlatStr)
         调校参数: gov=\(t.cpufreqGov) khz=\(t.cpufreqKhz) input_boost=\(t.inputBoost) ddr_bw_floor=\(t.ddrBwFloor) thermal_limit_c=\(t.thermalLimitC)
         GPU 参数: slumber=\(t.gpuSlumberMode) opp_lock=\(t.gpuOppLock) anim_opp=\(t.gpuAnimOpp) compute_boost=\(t.gpuComputeBoost) swap_opp=\(t.gpuDcvsSwapOpp) dcvs_target=\(t.gpuDcvsTarget)
         """
     }
 
     // MARK: - 演示模式虚拟遥测（仅 --demo / X1E_DEMO_MODE=1 时运行）
+
+    private func makeDemoPLDSample() -> PLDSample {
+        demoPldStamp &+= 19_200_000
+        let snap = makeDemoCpuLoadSnapshot()
+        let baseMw = 180.0
+        let c0Mw = Int((baseMw + Double(snap.clusterUtilPct[0]) * 38.0).rounded())
+        let c1Mw = Int((baseMw + Double(snap.clusterUtilPct[1]) * 30.0).rounded())
+        let c2Mw = Int((baseMw + Double(snap.clusterUtilPct[2]) * 26.0).rounded())
+        let cpuMw = c0Mw + c1Mw + c2Mw
+        let nonCpuMw = 3150 + Int(sin(Double(demoTick) * 0.2) * 180.0)
+        let sysMw = cpuMw + nonCpuMw
+        let usbInMw = demoExternalConnected ? (sysMw + 8200) : 0
+        return PLDSample(
+            stamp: demoPldStamp,
+            window: "ms1000",
+            clusters: [c0Mw, c1Mw, c2Mw],
+            gpuRaw: 420,
+            usbIn: usbInMw,
+            usbOut: 0,
+            system: sysMw
+        )
+    }
 
     private func makeDemoBatteryTelemetry() -> BatteryTelemetry {
         var b = BatteryTelemetry()
@@ -439,6 +523,7 @@ final class SystemBridge {
         b.cycleCount = 38
         b.voltageMv = 8140
         b.batteryTempC = 30.4
+        b.powerSourceKnown = true
         b.externalConnected = demoExternalConnected
         b.isCharging = false
         b.fullyCharged = false
@@ -452,9 +537,8 @@ final class SystemBridge {
         b.shipLimitPending = false
         b.shipLimitUiSoc = demoBatteryLimitStop < 100 ? demoBatteryLimitStop : 0
 
-        // 根据模拟负载生成对应电池放电电流
         let cpuSnap = makeDemoCpuLoadSnapshot()
-        let estSysW = 3.2 + (cpuSnap.avgBusyPct / 100.0) * 14.0
+        let estSysW = 3.2 + (cpuSnap.avgBusyPct / 100.0) * 12.0
         b.instantAmperageMa = demoExternalConnected ? 0 : -Int((estSysW * 1_000_000.0) / Double(b.voltageMv))
         b.averageCurrentMa = b.instantAmperageMa
         return b
@@ -467,10 +551,9 @@ final class SystemBridge {
         if demoCpuGov == 0 {
             activeMhz = demoCpuKhz / 1000
         } else {
-            activeMhz = min(3418, max(1190, 1440 + Int(snap.avgBusyPct * 22.0)))
+            activeMhz = min(3418, max(710, 998 + Int(snap.avgBusyPct * 22.0)))
         }
 
-        // 模拟 EC 主板温度与风扇动力学：0x15 强风快速降温，0x11 保持 55°C 起转逻辑
         let heatInput = (snap.avgBusyPct / 100.0) * (Double(activeMhz) / 3418.0) * 1.4
         if demoEcMode == .performance {
             demoFanRpm = 3800
@@ -479,7 +562,6 @@ final class SystemBridge {
             demoFanRpm = demoEcTempC >= 43.0 ? 2500 : 0
             demoEcTempC = max(42.0, min(58.0, demoEcTempC + (heatInput - 0.55)))
         } else {
-            // quiet55: >=55°C 起转，<=46°C 停转
             if demoFanRpm == 0 && demoEcTempC >= 55.0 {
                 demoFanRpm = 1900
             } else if demoFanRpm > 0 && demoEcTempC <= 46.0 {
@@ -502,8 +584,8 @@ final class SystemBridge {
         t.gpuTempC = max(36.0, demoSocTempC - 6.5)
         t.nspTempC = max(35.0, demoSocTempC - 8.0)
         t.c0Mhz = activeMhz
-        t.c1Mhz = demoCpuGov == 0 ? activeMhz : max(998, activeMhz - 260)
-        t.c2Mhz = demoCpuGov == 0 ? activeMhz : max(998, activeMhz - 480)
+        t.c1Mhz = demoCpuGov == 0 ? activeMhz : max(710, activeMhz - 260)
+        t.c2Mhz = demoCpuGov == 0 ? activeMhz : max(710, activeMhz - 480)
         t.c0UtilPct = snap.clusterUtilPct[0]
         t.c1UtilPct = snap.clusterUtilPct[1]
         t.c2UtilPct = snap.clusterUtilPct[2]
@@ -521,6 +603,8 @@ final class SystemBridge {
         t.gpuDcvsSwapOpp = demoGpuDcvsSwapOpp
         t.gpuDcvsTarget = demoGpuDcvsTarget
         t.gpuOppLock = demoGpuOppLock
+        t.idle = IdleStatus("enabled=1 state=0x4 fallback=0 ok=\(14200 + demoTick * 38) err=0")
+        t.memoryRequests = "ddr=[3192,1555,1555] llcc=[1066,806,806]"
         return t
     }
 
@@ -592,15 +676,15 @@ final class SystemBridge {
     }
 
     private func readSysctlString(_ name: String) -> String? {
-        var size: Int = 0
-        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        // 动态计数字符串在两次调用之间长度可能增长，改为固定 4096B 缓冲区一次原子读取并校验末尾 NUL
+        var size = 4096
         var buf = [CChar](repeating: 0, count: size)
         guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return nil }
+        guard size > 0, size <= buf.count, buf[size - 1] == 0 else { return nil }
         return String(cString: buf)
     }
 
     private func parseTsens(_ raw: String, into t: inout ThermalTelemetry) {
-        // 示例: max=52.0C c0=49.6C c1=50.0C c2=52.0C gpu=45.1C nsp=44.0C thr=0 valid=1
         for token in raw.split(separator: " ") {
             let kv = token.split(separator: "=", maxSplits: 1)
             guard kv.count == 2 else { continue }
@@ -621,7 +705,6 @@ final class SystemBridge {
     }
 
     private func parseClusters(_ raw: String, into t: inout ThermalTelemetry) {
-        // 示例: c0=2976000kHz(4%) c1=1190400kHz(0%) c2=2515200kHz(0%) thr=0
         for token in raw.split(separator: " ") {
             let kv = token.split(separator: "=", maxSplits: 1)
             guard kv.count == 2 else { continue }
@@ -645,7 +728,6 @@ final class SystemBridge {
     }
 
     private func parseSlumberStats(_ raw: String, into t: inout ThermalTelemetry) {
-        // 示例: mode=0 slumber=0 gx=1 entries=0 ... cur_mhz=1250
         for token in raw.split(separator: " ") {
             let kv = token.split(separator: "=", maxSplits: 1)
             guard kv.count == 2 else { continue }

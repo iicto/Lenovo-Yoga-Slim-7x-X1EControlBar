@@ -1,9 +1,12 @@
 import Foundation
 
-/// CPU 实时功率采集与物理估算引擎（硬件直出优先 + X1E-78-100 动态/漏电模型 + 环形历史缓冲）
+/// CPU 实时功率采集与物理估算引擎
+/// 功率源降级链：Yoga PLD 三簇实测（含 UI 2 秒防锯齿短保持） → 硬件 cpu_power_mw → X1E-78-100 物理模型
 final class CpuPowerEstimator {
-    /// 历史样本最大容量（5 分钟 @ 1Hz）
-    static let maxHistoryCount: Int = 300
+    /// 历史样本最大容量（30 分钟 @ 1Hz）
+    static let maxHistoryCount: Int = 1800
+    /// UI 短保持窗口上限（秒）：当 PLD 单秒时间戳未推进时保持上帧，避免实测与估算跳变锯齿；第 3 秒起平滑降级
+    static let pldHoldMaxMissedTicks: Int = 2
 
     /// Qualcomm Snapdragon X1E-78-100（13 档 OPP）分段归一化电压表 (MHz, V_norm)
     private static let oppVoltageTable: [(mhz: Double, vNorm: Double)] = [
@@ -36,6 +39,8 @@ final class CpuPowerEstimator {
 
     private var smoothedTotalW: Double?
     private var smoothedClusterW: [Double] = [0, 0, 0]
+    private var heldPld: PLDSample?
+    private var missedPldTicks: Int = 0
     private var nextSampleId: UInt64 = 1
     private(set) var history: [PowerHistorySample] = []
     private(set) var latestSnapshot = CpuPowerSnapshot()
@@ -43,6 +48,8 @@ final class CpuPowerEstimator {
     func resetSmoothing() {
         smoothedTotalW = nil
         smoothedClusterW = [0, 0, 0]
+        heldPld = nil
+        missedPldTicks = 0
     }
 
     func clearHistory() {
@@ -51,6 +58,7 @@ final class CpuPowerEstimator {
     }
 
     /// 评估当前帧 CPU 实时功率并写入 1Hz 环形历史缓冲
+    /// 注：CSV 录制字段 `snapshot.pld` 仅保留本秒真实到达帧；UI 曲线和卡片支持 2 秒短保持防锯齿
     @discardableResult
     func recordSample(
         thermal: ThermalTelemetry,
@@ -63,7 +71,8 @@ final class CpuPowerEstimator {
             thermal: thermal,
             battery: battery,
             cpuSnapshot: cpuSnapshot,
-            isDemoMode: isDemoMode
+            isDemoMode: isDemoMode,
+            allowPldHold: true
         )
         latestSnapshot = snapshot
 
@@ -90,11 +99,49 @@ final class CpuPowerEstimator {
         thermal: ThermalTelemetry,
         battery: BatteryTelemetry,
         cpuSnapshot: CpuLoadSnapshot,
-        isDemoMode: Bool = false
+        isDemoMode: Bool = false,
+        allowPldHold: Bool = false
     ) -> CpuPowerSnapshot {
-        let sysDischargeW = battery.dischargeSystemWatts
+        let freshPld = thermal.pld
+        var effectivePld: PLDSample? = freshPld
+        var isHeldPld = false
 
-        // 1. 最高优先级：如果内核暴露了硬件实测 CPU 功率 sysctl（mW）且有效，直接使用
+        if let fresh = freshPld {
+            heldPld = fresh
+            missedPldTicks = 0
+        } else if allowPldHold, let cached = heldPld {
+            missedPldTicks += 1
+            if missedPldTicks <= Self.pldHoldMaxMissedTicks {
+                effectivePld = cached
+                isHeldPld = true
+            } else {
+                heldPld = nil
+            }
+        }
+
+        let sysDischargeW = effectivePld?.systemW ?? battery.dischargeSystemWatts
+
+        // 1. 最高优先级：Yoga PLD 硬件三簇实测功耗（ms1000 / ms100）
+        if let pld = effectivePld, let clusters = pld.clusterW {
+            let totalW = clusters.reduce(0, +)
+            // 同步更新 EMA 种子，防止后续若长期缺帧降级回估算模型时发生剧烈阶跃
+            smoothedTotalW = totalW
+            smoothedClusterW = clusters
+            return CpuPowerSnapshot(
+                totalWatts: totalW,
+                dynamicWatts: max(0, totalW - Self.baseStaticWatts),
+                staticWatts: min(totalW, Self.baseStaticWatts),
+                clusterWatts: clusters,
+                pld: freshPld,
+                displayPld: pld,
+                pldHeld: isHeldPld,
+                batterySystemWatts: pld.systemW,
+                source: isDemoMode ? .demoSimulated : .hardwarePld,
+                batteryClamped: false
+            )
+        }
+
+        // 2. 次优先级：如果内核暴露了硬件实测 CPU 功率 sysctl（debug.x1e_cpu_power_mw）且有效，直接使用
         if let hwMw = thermal.hardwareCpuPowerMw, hwMw > 0 {
             let rawW = Double(hwMw) / 1000.0
             let totalW = applyEma(rawTotal: rawW, rawClusters: distributeByLoad(totalW: rawW, thermal: thermal, cpuSnapshot: cpuSnapshot))
@@ -103,13 +150,16 @@ final class CpuPowerEstimator {
                 dynamicWatts: max(0, totalW.total - Self.baseStaticWatts),
                 staticWatts: min(totalW.total, Self.baseStaticWatts),
                 clusterWatts: totalW.clusters,
+                pld: freshPld,
+                displayPld: effectivePld,
+                pldHeld: isHeldPld,
                 batterySystemWatts: sysDischargeW,
                 source: isDemoMode ? .demoSimulated : .hardwareSysctl,
                 batteryClamped: false
             )
         }
 
-        // 2. X1E-78-100 物理电压-频率-忙率 + 温度漏电估算模型
+        // 3. 兜底引擎：X1E-78-100 物理电压-频率-忙率 + 温度漏电估算模型
         let fallbackMhz = max(710, thermal.cpufreqKhz / 1000)
         let clusterMhz: [Double] = [
             Double(thermal.c0Mhz > 0 ? thermal.c0Mhz : fallbackMhz),
@@ -155,7 +205,7 @@ final class CpuPowerEstimator {
         var rawTotalW = rawDynamicW + staticW
         var clamped = false
 
-        // 3. 离电物理上界校验：电池实测整机功耗作为合理约束，避免模型高估突破整机真实放电功率
+        // 4. 整机物理上界校验：优先用 PLD SYS 或离电电池实测整机功耗作为合理约束
         if let sysW = sysDischargeW, sysW > 1.5 {
             let maxPlausibleCpuW = max(0.35, sysW - Self.nonCpuSystemFloorW)
             if rawTotalW > maxPlausibleCpuW {
@@ -179,6 +229,9 @@ final class CpuPowerEstimator {
             dynamicWatts: max(0.0, smoothed.total - finalStatic),
             staticWatts: max(0.0, finalStatic),
             clusterWatts: smoothed.clusters,
+            pld: freshPld,
+            displayPld: effectivePld,
+            pldHeld: isHeldPld,
             batterySystemWatts: sysDischargeW,
             source: isDemoMode ? .demoSimulated : .x1ePhysicsModel,
             batteryClamped: clamped

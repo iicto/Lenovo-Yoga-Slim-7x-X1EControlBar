@@ -1,42 +1,48 @@
-# X1EControlBar v1.4.0
+# X1EControlBar v1.5.0
 
-**Lenovo Yoga Slim 7x (14Q8X9 / `83ED` · Snapdragon `X1E-78-100`) 原生 macOS 菜单栏电池、散热与 CPU 实时功率控制台**
+**Lenovo Yoga Slim 7x (14Q8X9 / `83ED` · Snapdragon `X1E-78-100`) 原生 macOS 菜单栏电池、散热、PLD 硬件分路功耗与实时曲线控制台**
 
-基于纯 Swift 5 + SwiftUI + AppKit + IOKit + ServiceManagement 构建，零第三方依赖、极低常驻开销，深度协同 `EC63-v3-quiet55` 静音固件曲线与高通 X1E 内核调频/限充接口。
+基于纯 Swift 5 + SwiftUI + AppKit + IOKit + ServiceManagement 构建，零第三方依赖、极低常驻开销。v1.5.0 深度融合 [Kanepan/X1EControlBar](https://github.com/Kanepan/X1EControlBar) 的 Yoga PLD 硬件实测、离电 GPU 节能、PSCI/DDR 诊断与 30 列 CSV 录制能力，同时全盘保留并解耦 `EC63-v3-quiet55` 协同温控、PMIC 硬件限充与现代化视觉交互。
 
 <p align="center">
-  <img src="docs/preview-v1.4.0.png" alt="X1EControlBar v1.4.0 现代化仪表盘与 CPU 实时功率曲线" width="420" />
+  <img src="docs/preview-v1.5.0.png" alt="X1EControlBar v1.5.0 现代化仪表盘、PLD 实测与实时功率曲线" width="420" />
 </p>
 
 ---
 
-## 核心特性
+## 核心特性（v1.5.0 融合优化版）
 
-### 1. 现代化磨砂玻璃仪表盘与独立悬浮窗
-- **左键菜单栏图标**：展开原生 `.ultraThinMaterial` 半透明磨砂玻璃 Popover 控制中心；
-- **一键弹出置顶悬浮窗**：点击顶栏右上角弹出按钮，切换为可自由拖拽、常驻置顶（`hidesOnDeactivate = false`）的独立小窗，编译或压测时实时盯盘不消失；
-- **右键快捷菜单**：保留极速切换情景预设、限充、速冷与复制诊断快照的原生右键菜单；
-- **按需发布低开销**：面板和悬浮窗关闭时后台仅做低成本采样入环形缓冲，跳过界面重绘。
+### 1. 统一四策略引擎 + 核心控制全模式解耦
+- **原生节能（推荐）**：保留内核原生动态调频（`gov=3`，Yoga 闲时可降至 `710.4 MHz`），离电时自动事务级降低 GPU 加速下限（`anim_opp=0 / swap_opp=3 / target=75`），插电、切换、休眠或退出时无损精准还原，并自动跳过已被外部工具修改的键；
+- **静音自适应 (`AutoGovernor`)**：默认稳驻 `S0 (1.67 GHz)` 过滤桌面短突刺，高载自动跃升 `S1 (2.52 GHz) → S2 (3.42 GHz)`，内置睡眠唤醒 `+1.5s / +4.0s` 双重校频自愈与高温自动借调 EC 增风；
+- **仅监控 / 手动预设**：支持完全只读监控，或自由切换 `极静办公 / 均衡省电 / 原厂默认` 与底层 sysctl 微调；
+- **全模式解耦**：无论处于哪种调频策略，**PMIC 电池硬件限充（65% / 85% / 95% / 100%）** 与 **`EC63-quiet55` 风扇余量 / 档位切换 / ❄️ 一键速冷** 始终保持可见且可用。
 
-### 2. CPU 实时功率与动态曲线
-- **双层功率采集引擎（诚实标注来源）**：
-  - **硬件优先探测**：自动检测内核 `debug.x1e_cpu_power_mw` / `debug.x1e_soc_power_mw`，若未来内核提供硬件直出功率则无缝切换并标注 **`硬件实测`**；
-  - **X1E-78-100 物理功耗模型**：基于 13 档 OPP（`710.4 ~ 3417.6 MHz`）电压-频率 $V(f)^2 \cdot f \cdot u$ 动态功耗 + TSENS 温度静态漏电模型，结合 `host_processor_info` 12 核真实忙率实时估算，离电时结合电池端实测整机放电功率做物理上界自校验，清晰标注 **`X1E 估算`**；
-- **原生 `Canvas` 实时曲线图**：平滑贝塞尔渐变面积曲线（按功率区间自动过渡青蓝 / 琥珀 / 珊瑚红）、末尾脉冲光点、`1分钟 / 5分钟` 时间窗切换、均值/峰值统计、离电整机实测功耗虚线对比、鼠标悬停时间点准星读数以及 `C0 / C1 / C2` 三簇功率与频点分解；
-- **菜单栏功率直显**：新增 `含 CPU 功率` 菜单栏显示样式（`电量 · CPU 功率W · 温度 · 风扇`）。
+### 2. 三级硬件功耗源 + 2 秒防锯齿保持 + 30 分钟实时曲线
+- **三级功耗源降级链（诚实标注来源）**：
+  1. **Yoga PLD 硬件分路实测 (`debug.x1e_power`)**：严格校验 `ms1000` / `ms100` 双窗口时间戳单调递增（首帧仅作基准），直接读取三簇 CPU（`c0/c1/c2`）、整机 `SYS`、非 CPU 余量与 `USB 输入/输出`（标注 **`PLD 实测`**，插电亦可绘出真实整机曲线）；
+  2. **内核 CPU 硬件功率 (`debug.x1e_cpu_power_mw`)**：自动探测纯 CPU 硬件功率接口（标注 **`硬件实测`**）；
+  3. **X1E-78-100 物理功耗模型**：基于 13 档 OPP 电压-频率 $V(f)^2 \cdot f \cdot u$ 动态功耗 + TSENS 温度静态漏电 + 整机放电物理上界校验（标注 **`X1E 估算`**）；
+- **UI 2 秒防锯齿短保持窗口**：当 `ms1000` 单秒时间戳未推进时，界面曲线在 2 秒内平滑保持上帧真值，避免在实测与估算间锯齿跳动（超过 2 秒才平滑降级）；同时 **CSV 录制字段严格零伪造**，仅记录真实新到达的硬件帧；
+- **原生 `Canvas` 30 分钟动态曲线**：支持 `1分钟 / 5分钟 / 30分钟`（1800 点环形缓冲）无缝切换、均值/峰值统计、整机功耗虚线对比、鼠标悬停准星读数与 `C0 / C1 / C2` 三簇分解；
+- **紧凑菜单栏样式**：新增 `含整机/CPU` 紧凑样式（如 `8.0/4.3W`），不撑宽菜单栏。
 
-### 3. 完整继承 v1.3.0 电池与 `EC63-quiet55` 协同控温能力
-- **PMIC 硬件限充**：一键切换 `65% / 85% / 95% / 100%`（带视觉限充刻度电量条、防 `powerd` 覆写自动二次补写与免密 `sudoers` 支持）；
-- **三阶梯智能自适应调频 (`AutoGovernor`)**：默认稳驻 `S0 (1.67 GHz)` 过滤桌面短突刺，高载自动跃升 `S1 (2.52 GHz) → S2 (3.42 GHz)`，负载回落平滑退回，并内置睡眠唤醒 `+1.5s / +4.0s` 双重校频自愈；
-- **`EC63-quiet55` 深度协同**：精准展示零噪 `距起转 +X°C` 与 `lv1..lv4` 档位、❄️ **一键速冷至静音停转**（带倒计时进度条）、🔥 **高温自动联动 EC 增风**，休眠与退出自动归还 `0x11` 静音曲线；
-- **一键复制完整诊断快照**：包含 CPU 实时功率分解、电池/PMIC 状态、EC 转速/板温/模式与全部内核调校参数。
+### 3. 硬件诊断（PSCI / DDR）与 30 列 CSV 功耗录制
+- 可折叠「硬件诊断与 CSV 功耗录制」抽屉：展示 `machdep.x1e_idle` PSCI 空闲态与成功/错误计数、`debug.x1e_memlat_status` 的 `DDR / LLCC` 带宽请求；
+- 支持一键录制 `3 / 5 / 10 分钟` 30 列结构化 CSV（含 PLD 分路、CPU/GPU 频点与温度、PSCI、DDR/LLCC、VPU 编解码、OLED 刷新率与亮度），便于固件/内核调优对比分析；
+- 升级 `readSysctlString` 为固定 4096B 缓冲区一次原子读取并校验 `\0`，彻底消除动态计数器长度竞态截断。
+
+### 4. 现代化磨砂玻璃仪表盘与独立悬浮窗
+- **左键菜单栏图标**：展开 `.ultraThinMaterial` 半透明磨砂玻璃 Popover 控制中心；
+- **一键弹出置顶悬浮窗**：切换为可自由拖拽、常驻置顶（`hidesOnDeactivate = false`）的独立小窗，编译或压测时实时盯盘；
+- **右键快捷菜单**：极速切换策略、一键速冷、限充档位与复制完整诊断快照。
 
 ---
 
 ## 快速安装
 
 ### 方式一：直接下载 Release 预编译 ARM64 安装包（推荐）
-前往本仓库 [Releases](https://github.com/iicto/X1EControlBar/releases) 下载 `X1EControlBar-v1.4.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
+前往本仓库 [Releases](https://github.com/iicto/X1EControlBar/releases) 下载 `X1EControlBar-v1.5.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
 
 ### 方式二：在 Yoga Slim 7x 本机原生编译
 ```bash
@@ -51,24 +57,17 @@ sudo cp -a build/X1EControlBar.app /Applications/X1EControlBar.app
 open -a /Applications/X1EControlBar.app
 ```
 
-### 跨架构编译与非 Yoga Mac 演示模式预览
+### 跨架构编译、非 Yoga Mac 演示模式与全套单测
 ```bash
-# 在 Intel Mac 上为 Yoga Slim 7x 交叉编译 ARM64 版本
+# 1. 运行全套 12 组单元测试（功率物理模型 + PLD/PSCI/防锯齿/CSV/BatteryGPU）
+bash Tests/check.sh
+
+# 2. 在 Intel Mac 上为 Yoga Slim 7x 交叉编译 ARM64 版本
 TARGET_ARCH=arm64 bash build.sh
 
-# 在非 Yoga Mac 上编译并以演示模式预览完整 UI 与实时曲线
+# 3. 在非 Yoga Mac 上编译并以演示模式预览完整 UI、PLD 分路与实时曲线
 BUILD_DIR_OVERRIDE=build-x86_64 bash build.sh
 X1E_DEMO_MODE=1 build-x86_64/X1EControlBar.app/Contents/MacOS/X1EControlBar --demo --open-window
-```
-
-### 运行 CPU 功耗模型单元测试
-```bash
-swiftc -O -swift-version 5 \
-  Sources/Models.swift \
-  Sources/AutoGovernor.swift \
-  Sources/CpuPowerEstimator.swift \
-  Tests/verify_estimator.swift \
-  -o /tmp/test_x1e_estimator && /tmp/test_x1e_estimator
 ```
 
 ---
@@ -94,7 +93,7 @@ sudo visudo -c -f /etc/sudoers.d/x1e-battery-set
 | 文件 | 大小 | SHA-256（前 16 位） | 说明 |
 | :--- | ---: | :--- | :--- |
 | `firmware/EC163-v3-port-quiet55-64KiB.bin` | `65,536 B` | `d7987e7ba14ce474` | **当前主力修改版**：`EC 00.63.00` + `v3` 工程机补丁 + `Mode 0x11` `55 °C` 零噪静音曲线 + `0x7FE6=65 °C` |
-| `firmware/ec62-power-FnLock-S5-wake-v3-combined-128KiB.img` | `131,072 B` | `7b5a8b432b8660f4` | **EC62 黄金回滚底包**：`EC62 + v3` 修复电源键 / FnLock / S5 唤醒底包（即 ESP 中备份的 `ec62-fix.bin`） |
+| `firmware/ec62-power-FnLock-S5-wake-v3-combined-128KiB.img` | `131,072 B` | `7b5a8b432b8660f4` | **EC62 黄金回滚底包**：`EC62 + v3` 修复电源键 / FnLock / S5 唤醒底包（搭配官方 BIOS `NHCN62WW`，即 ESP 中备份的 `ec62-fix.bin`） |
 | `firmware/EC163-v3-port-payload-64KiB.bin` | `65,536 B` | `e05cd50c1ce474af` | **EC63-v3 原曲线底包**：含 `00.63.00` 深睡防竞态修复与 `v3` 补丁，保留原厂三套风扇曲线 |
 | `firmware/build_ec163_quiet55_portable.py` | `7,831 B` | `e616d6f873593a15` | 通用复现与风扇曲线微调脚本（基于原曲线底包重编并自动重算三组硬件校验和） |
 | `firmware/openabl/openabl.efi` | `236,544 B` | `725c45813a37e852` | UEFI 环境下安全刷写 / 导出备份 EC 固件的 OpenABL 刷写器 |
@@ -111,19 +110,22 @@ cd firmware && shasum -a 256 -c SHA256SUMS.txt
 ```text
 X1EControlBar/
 ├── build.sh                     # 单步编译与自签名脚本（支持 arm64 交叉编译）
-├── Resources/Info.plist         # 应用元信息（v1.4.0 / Build 6）
+├── Resources/Info.plist         # 应用元信息（v1.5.0 / Build 7）
 ├── Sources/
 │   ├── main.swift               # 菜单栏常驻入口、单实例防重与退出还原钩子
+│   ├── YogaPower.swift          # PLD 分路解析、PSCI 空闲态、BatteryGPU、ControlStrategy 与 30 列 CSV 录制
 │   ├── Models.swift             # 电池/散热/CPU功率模型与 EC63-quiet55 余量算法
 │   ├── AutoGovernor.swift       # host_processor_info 12核采样与 S0/S1/S2 自适应状态机
-│   ├── CpuPowerEstimator.swift  # 硬件探测 + X1E-78-100 物理功耗模型 + 300s 环形历史
-│   ├── SystemBridge.swift       # IOKit 电池遥测、sysctl 读写、限充桥接与诊断导出
+│   ├── CpuPowerEstimator.swift  # 三级功率源 + 2s 防锯齿短保持 + 1800s(30分钟) 环形缓冲
+│   ├── SystemBridge.swift       # IOKit 电池遥测、4096B 原子 sysctl、限充桥接与诊断导出
 │   ├── TelemetryStore.swift     # SwiftUI 响应式状态仓库（按可见性节流刷新）
-│   ├── PowerCurveView.swift     # 纯 Canvas 实时功率曲线、悬停读数与三簇分解
-│   ├── DashboardView.swift      # 现代化磨砂玻璃控制面板（Popover + 悬浮窗）
-│   └── AppController.swift      # 状态栏双交互、悬浮窗管理、速冷与高温联动主控
+│   ├── PowerCurveView.swift     # 纯 Canvas 30 分钟功率曲线、PLD 整机/USB 条与三簇分解
+│   ├── DashboardView.swift      # 现代化磨砂玻璃控制面板（解耦策略、EC63、限充与诊断抽屉）
+│   └── AppController.swift      # 状态栏双交互、悬浮窗管理、策略调度与 CSV 录制主控
 ├── Tests/
-│   └── verify_estimator.swift   # 功耗模型单调性、区间校准、离电约束与缓冲单测
+│   ├── check.sh                 # 一键运行全套单元测试（兼容 CLT 模块映射）
+│   ├── verify_estimator.swift   # 功耗物理模型单调性、区间校准、离电约束与 30 分钟缓冲单测
+│   └── verify_yoga.swift        # PLD、PSCI、2s 防锯齿/CSV 零伪造、BatteryGPU 事务回滚单测
 ├── firmware/
 │   ├── EC163-v3-port-quiet55-64KiB.bin                   # 当前主力 EC63-quiet55 静音修改版
 │   ├── ec62-power-FnLock-S5-wake-v3-combined-128KiB.img  # EC62 黄金回滚底包
@@ -132,6 +134,12 @@ X1EControlBar/
 │   ├── openabl/openabl.efi                               # OpenABL UEFI 刷写工具
 │   └── SHA256SUMS.txt                                    # 固件 SHA-256 校验清单
 └── docs/
-    ├── preview-v1.4.0.png                                # v1.4.0 仪表盘预览图
+    ├── preview-v1.5.0.png                                # v1.5.0 仪表盘预览图
+    ├── preview-v1.4.0.png                                # v1.4.0 历史预览图
     └── EC维护保养手册_EC63-quiet55.md                     # EC 刷写、回滚与保养手册
 ```
+
+---
+
+## 致谢
+- 感谢 [Kanepan/X1EControlBar](https://github.com/Kanepan/X1EControlBar) 贡献的 Yoga PLD 硬件分路实测解析、`BatteryGPU` 离电节能、PSCI/memlat 诊断与 30 列 CSV 采样思路。

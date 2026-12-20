@@ -13,6 +13,7 @@ struct BatteryTelemetry {
     var instantAmperageMa: Int = 0
     var averageCurrentMa: Int = 0
     var batteryTempC: Double = 0
+    var powerSourceKnown: Bool = false
     var externalConnected: Bool = false
     var isCharging: Bool = false
     var fullyCharged: Bool = false
@@ -86,7 +87,7 @@ struct BatteryTelemetry {
 
 // MARK: - 散热与 CPU/GPU 遥测数据结构
 
-/// 来自内核 debug.x1e_* sysctl 的实时温度、EC 风扇和频点状态
+/// 来自内核 debug.x1e_* / machdep.x1e_* sysctl 的实时温度、EC 风扇、频点与硬件功耗诊断状态
 struct ThermalTelemetry {
     var ecFanRpm: Int = -1
     var ecTempC: Int = -1
@@ -129,7 +130,16 @@ struct ThermalTelemetry {
     var gpuDcvsTarget: Int = 50
     var gpuOppLock: Int = 0
 
-    /// 硬件直出 CPU 功率（mW，若未来内核暴露 debug.x1e_cpu_power_mw 时自动填充）
+    /// Yoga PLD 硬件分路实测功耗帧（debug.x1e_power，仅新到达帧有效）
+    var pld: PLDSample? = nil
+    /// PSCI 空闲态状态（machdep.x1e_idle）
+    var idle = IdleStatus()
+    /// 内存/缓存带宽请求（debug.x1e_memlat_status）
+    var memoryRequests = ""
+    /// CSV 录制扩展计数器（VPU enc/dec, cstat enabled, panel mHz, OLED brightness）
+    var counters = Array(repeating: "", count: 5)
+
+    /// 硬件直出 CPU 功率（mW，内核暴露 debug.x1e_cpu_power_mw 时自动填充）
     var hardwareCpuPowerMw: Int? = nil
 }
 
@@ -137,12 +147,14 @@ struct ThermalTelemetry {
 
 /// CPU 功率读数来源标识（诚实标明实测或估算）
 enum CpuPowerSource: String {
+    case hardwarePld = "PLD 实测"
     case hardwareSysctl = "硬件实测"
     case x1ePhysicsModel = "X1E 模型估算"
     case demoSimulated = "演示模式"
 
     var shortBadge: String {
         switch self {
+        case .hardwarePld: return "PLD 实测"
         case .hardwareSysctl: return "硬件实测"
         case .x1ePhysicsModel: return "X1E 估算"
         case .demoSimulated: return "演示数据"
@@ -156,6 +168,13 @@ struct CpuPowerSnapshot {
     var dynamicWatts: Double = 0
     var staticWatts: Double = 0
     var clusterWatts: [Double] = [0, 0, 0]
+    /// 仅保存本秒新到达的原始 PLD 样本（供 CSV 严格零伪造录制）
+    var pld: PLDSample? = nil
+    /// 用于 UI 卡片展示的当前/短保持 PLD 样本（防单秒未推进时面板闪烁）
+    var displayPld: PLDSample? = nil
+    /// 标记当前 UI 数值是否来自 2 秒防锯齿短保持窗口
+    var pldHeld: Bool = false
+    /// 整机参考功耗（优先 PLD SYS，否则离电电池实测放电功耗）
     var batterySystemWatts: Double? = nil
     var source: CpuPowerSource = .x1ePhysicsModel
     var batteryClamped: Bool = false
@@ -176,6 +195,7 @@ struct PowerHistorySample: Identifiable {
 enum PowerHistoryWindow: Int, CaseIterable, Identifiable {
     case oneMinute = 60
     case fiveMinutes = 300
+    case thirtyMinutes = 1800
 
     var id: Int { rawValue }
 
@@ -183,6 +203,7 @@ enum PowerHistoryWindow: Int, CaseIterable, Identifiable {
         switch self {
         case .oneMinute: return "1分钟"
         case .fiveMinutes: return "5分钟"
+        case .thirtyMinutes: return "30分钟"
         }
     }
 }
@@ -260,7 +281,7 @@ enum ThermalProfilePreset: String, CaseIterable, Identifiable {
 
     var shortTitle: String {
         switch self {
-        case .autoQuiet: return "智能自适应"
+        case .autoQuiet: return "静音自适应"
         case .quiet: return "极静办公"
         case .balanced: return "均衡省电"
         case .stock: return "原厂默认"
@@ -287,7 +308,7 @@ enum ThermalProfilePreset: String, CaseIterable, Identifiable {
 
     var displayTitle: String {
         switch self {
-        case .autoQuiet: return "智能自适应（自动静音 1.67G ⇄ 爆发 3.42G + 协同温控）"
+        case .autoQuiet: return "静音自适应（自动静音 1.67G ⇄ 爆发 3.42G + 协同温控）"
         case .quiet: return "极静办公（定频 1.67GHz + EC quiet55 静音档）"
         case .balanced: return "均衡省电（敏捷调度 + EC 原厂均衡档）"
         case .stock: return "原厂默认（恢复开机全速 + EC 原厂性能档）"
@@ -412,6 +433,7 @@ enum EcBoostOverlayKind: Equatable {
 enum StatusBarDisplayStyle: String, CaseIterable, Identifiable {
     case compact = "compact"
     case withCpuPower = "withCpuPower"
+    case withSysPower = "withSysPower"
     case withCurrent = "withCurrent"
     case minimal = "minimal"
 
@@ -421,6 +443,7 @@ enum StatusBarDisplayStyle: String, CaseIterable, Identifiable {
         switch self {
         case .compact: return "标准"
         case .withCpuPower: return "含 CPU 功率"
+        case .withSysPower: return "含整机/CPU"
         case .withCurrent: return "详细电流"
         case .minimal: return "极简"
         }
@@ -430,6 +453,7 @@ enum StatusBarDisplayStyle: String, CaseIterable, Identifiable {
         switch self {
         case .compact: return "标准（电量 · 温度 · 风扇转速）"
         case .withCpuPower: return "含功率（电量 · CPU 功率W · 温度 · 风扇）"
+        case .withSysPower: return "整机+CPU（电量 · SYS/CPU W · 温度 · 风扇）"
         case .withCurrent: return "详细（电量 · 电流mA · 温度 · 风扇转速）"
         case .minimal: return "极简（仅电量与限充标记）"
         }

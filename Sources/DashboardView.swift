@@ -1,10 +1,14 @@
 import SwiftUI
 
-/// X1EControlBar v1.4.0 现代化控制面板主视图（同时适配菜单栏 Popover 与独立悬浮窗）
+/// X1EControlBar v1.5.0 现代化控制面板主视图（同时适配菜单栏 Popover 与独立悬浮窗）
 struct DashboardView: View {
     @ObservedObject var store: TelemetryStore
     var useScrollView: Bool = true
+    var defaultExpandDiagnostics: Bool = false
+
+    @State private var showDiagnosticsCard: Bool = false
     @State private var showAdvancedTuning: Bool = false
+    @State private var captureMinutes: Int = 5
 
     private static let cpuModeOptions: [(tag: Int, title: String)] = [
         (-3, "gov=3（默认三簇动态超频）"),
@@ -16,6 +20,17 @@ struct DashboardView: View {
     ]
 
     private static let thermalLimitOptions: [Int] = [75, 80, 85, 95]
+
+    init(
+        store: TelemetryStore,
+        useScrollView: Bool = true,
+        defaultExpandDiagnostics: Bool = false
+    ) {
+        self.store = store
+        self.useScrollView = useScrollView
+        self.defaultExpandDiagnostics = defaultExpandDiagnostics
+        self._showDiagnosticsCard = State(initialValue: defaultExpandDiagnostics)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,7 +45,7 @@ struct DashboardView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     cardsStack
                 }
-                .frame(maxHeight: 590)
+                .frame(maxHeight: 610)
             } else {
                 cardsStack
             }
@@ -41,7 +56,7 @@ struct DashboardView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
         }
-        .frame(width: 400)
+        .frame(width: 404)
         .background {
             if useScrollView {
                 Rectangle().fill(.ultraThinMaterial)
@@ -61,9 +76,11 @@ struct DashboardView: View {
                 errorBanner(message: errorMsg)
             }
 
+            strategyControlStrip
             PowerCurveView(store: store)
             thermalControlCard
             batteryControlCard
+            diagnosticsAndCaptureCard
             advancedDrawerCard
         }
         .padding(.horizontal, 12)
@@ -91,7 +108,7 @@ struct DashboardView: View {
                 HStack(spacing: 5) {
                     Text("Yoga Slim 7x 控制台")
                         .font(.system(size: 13.5, weight: .bold))
-                    Text("v1.4")
+                    Text("v1.5")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
@@ -106,9 +123,10 @@ struct DashboardView: View {
                             .background(Capsule().fill(Color.orange.opacity(0.16)))
                     }
                 }
-                Text(store.isAutoQuietActive ? store.autoStage.rawValue : "手动调频模式")
+                Text(headerSubtitle)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
             Spacer()
@@ -147,12 +165,122 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - 散热与 EC63-quiet55 协同控制卡片
+    private var headerSubtitle: String {
+        switch store.strategy {
+        case .nativeSmart:
+            return "原生节能 · \(store.policyStatus.isEmpty ? "gov=3 最低 710.4 MHz" : store.policyStatus)"
+        case .autoQuiet:
+            return "静音自适应 · \(store.autoStage.rawValue)"
+        case .monitorOnly:
+            return "仅监控模式 · 不主动写入 CPU/GPU 调频"
+        case .manual:
+            return "手动控制 · \(store.matchedProfile?.shortTitle ?? "自定义调频参数")"
+        }
+    }
+
+    // MARK: - 统一调控策略条（原生节能 / 静音自适应 / 仅监控 / 手动）
+
+    private var strategyControlStrip: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 4) {
+                ForEach(ControlStrategy.allCases) { item in
+                    let isSelected = (store.strategy == item)
+                    Button {
+                        store.actionDelegate?.handleSelectStrategy(item)
+                    } label: {
+                        Text(item.shortTitle)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.03))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(item.description)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: strategySymbol(store.strategy))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(strategyTint(store.strategy))
+                Text(strategyFooterNote)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+
+                if store.strategy == .nativeSmart && store.thermal.cpufreqGov != 3 {
+                    Button {
+                        store.actionDelegate?.handleRestoreNativeGov()
+                    } label: {
+                        Text("恢复 gov=3")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Color.orange.opacity(0.15)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("将 CPU 调度器恢复为内核默认动态调频 gov=3（闲时最低 710.4 MHz）")
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(cardBackground)
+        .overlay(cardBorder)
+    }
+
+    private var strategyFooterNote: String {
+        switch store.strategy {
+        case .nativeSmart:
+            if store.thermal.cpufreqGov == 3 {
+                let status = store.policyStatus.isEmpty ? "内核动态调频" : store.policyStatus
+                return "\(status) · 闲时可降至 710.4 MHz"
+            }
+            return "当前 gov=\(store.thermal.cpufreqGov)，建议恢复 gov=3 以启用完整节能"
+        case .autoQuiet:
+            return "三挡自动调频 + 唤醒自愈 · 电池限充与 EC 均独立可用"
+        case .monitorOnly:
+            return "只读监控不改写调频 · 仍可手动操作电池限充与速冷"
+        case .manual:
+            return "已启用手动调校 · 可选用下方预设或高级参数"
+        }
+    }
+
+    private func strategySymbol(_ s: ControlStrategy) -> String {
+        switch s {
+        case .nativeSmart: return "leaf.arrow.circlepath"
+        case .autoQuiet: return "sparkles"
+        case .monitorOnly: return "eye.fill"
+        case .manual: return "slider.horizontal.3"
+        }
+    }
+
+    private func strategyTint(_ s: ControlStrategy) -> Color {
+        switch s {
+        case .nativeSmart: return .teal
+        case .autoQuiet: return .blue
+        case .monitorOnly: return .secondary
+        case .manual: return .orange
+        }
+    }
+
+    // MARK: - 散热与 EC63-quiet55 协同控制卡片（全模式常驻可见）
 
     private var thermalControlCard: some View {
         let t = store.thermal
         let hasEcSysctl = (t.ecModeRaw >= 0)
         let currentEcMode = EcFanMode(rawValue: Int32(t.ecModeRaw))
+        let showProfileGrid = (store.strategy == .manual || store.strategy == .autoQuiet)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -176,44 +304,46 @@ struct DashboardView: View {
                 tempStatusBox(t: t)
             }
 
-            // ❄️ 一键速冷至静音停转
+            // ❄️ 一键速冷至静音停转（全模式可用）
             quickCoolButton(hasEcSysctl: hasEcSysctl, t: t)
 
-            // 情景预设 2x2 网格
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                ForEach(ThermalProfilePreset.allCases) { profile in
-                    let isActive = (store.matchedProfile == profile)
-                    Button {
-                        store.actionDelegate?.handleSelectThermalProfile(profile)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: profile.symbolName)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-                                .frame(width: 18)
-                            VStack(alignment: .leading, spacing: 1.5) {
-                                Text(profile.shortTitle)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                Text(profile.cardSubtitle)
-                                    .font(.system(size: 9.5, weight: .regular))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+            // 情景预设 2x2 网格（在静音自适应或手动策略下展开，保持原生节能/仅监控视图精简）
+            if showProfileGrid {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    ForEach(ThermalProfilePreset.allCases) { profile in
+                        let isActive = (store.matchedProfile == profile)
+                        Button {
+                            store.actionDelegate?.handleSelectThermalProfile(profile)
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: profile.symbolName)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                                    .frame(width: 18)
+                                VStack(alignment: .leading, spacing: 1.5) {
+                                    Text(profile.shortTitle)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(profile.cardSubtitle)
+                                        .font(.system(size: 9.5, weight: .regular))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
                             }
-                            Spacer(minLength: 0)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(isActive ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.04))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(isActive ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.06), lineWidth: 1)
+                            )
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(isActive ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.04))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(isActive ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.06), lineWidth: 1)
-                        )
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
@@ -244,21 +374,23 @@ struct DashboardView: View {
                     }
                 }
 
-                HStack {
-                    Label("高温自动联动 EC 增风", systemImage: "flame")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(hasEcSysctl ? .primary : .secondary)
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { store.autoEcThermalAssistEnabled },
-                        set: { _ in store.actionDelegate?.handleToggleAutoEcAssist() }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .disabled(!hasEcSysctl)
+                if store.strategy == .autoQuiet {
+                    HStack {
+                        Label("高温自动联动 EC 增风", systemImage: "flame")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { store.autoEcThermalAssistEnabled },
+                            set: { _ in store.actionDelegate?.handleToggleAutoEcAssist() }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .disabled(!hasEcSysctl)
+                    }
+                    .help("SoC ≥ 82°C（非 S0）或主板 ec0 ≥ 58°C 持续 3 秒时自动借调 0x15 强风压温，凉后自动回 0x11 静音")
                 }
-                .help("SoC ≥ 82°C（非 S0）或主板 ec0 ≥ 58°C 持续 3 秒时自动借调 0x15 强风压温，凉后自动回 0x11 静音")
             }
         }
         .padding(12)
@@ -411,7 +543,7 @@ struct DashboardView: View {
         .disabled(!hasEcSysctl || isAlreadySilentCool)
     }
 
-    // MARK: - 电池与 PMIC 硬件限充卡片
+    // MARK: - 电池与 PMIC 硬件限充卡片（全模式解耦可用）
 
     private var batteryControlCard: some View {
         let b = store.battery
@@ -435,7 +567,6 @@ struct DashboardView: View {
                     .foregroundStyle(b.isLimited ? .blue : .secondary)
             }
 
-            // 电量数值 + 状态描述 + 可视化限充进度条
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("\(b.percent)%")
@@ -460,7 +591,6 @@ struct DashboardView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                // 带停充刻度线的电量条
                 GeometryReader { geo in
                     let pctRatio = CGFloat(min(100, max(0, b.percent))) / 100.0
                     let limitRatio = CGFloat(min(100, max(50, b.limitStopSoc))) / 100.0
@@ -480,7 +610,6 @@ struct DashboardView: View {
                 }
                 .frame(height: 7)
 
-                // 电池详情副行
                 let adapterDesc = b.externalConnected ? "\(b.adapterWatts)W PD" : "未接电源"
                 let voltDesc = String(format: "%.2fV", Double(b.voltageMv) / 1000.0)
                 let tempDesc = String(format: "%.1f°C", b.batteryTempC)
@@ -490,7 +619,6 @@ struct DashboardView: View {
                     .foregroundStyle(.secondary)
             }
 
-            // 四档硬件限充分段按钮
             HStack(spacing: 6) {
                 ForEach(BatteryLimitPreset.allCases) { preset in
                     let isSelected = (b.limitStopSoc == preset.rawValue)
@@ -536,14 +664,165 @@ struct DashboardView: View {
         .overlay(cardBorder)
     }
 
-    // MARK: - 折叠抽屉：高级内核调试与偏好设置
+    // MARK: - 折叠抽屉 1：硬件诊断（PSCI / DDR）与 30 列 CSV 功耗录制
+
+    private var diagnosticsAndCaptureCard: some View {
+        let t = store.thermal
+        return DisclosureGroup(isExpanded: $showDiagnosticsCard) {
+            VStack(alignment: .leading, spacing: 9) {
+                Divider().opacity(0.4).padding(.top, 4)
+
+                // PSCI 空闲态行
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("PSCI 空闲态")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text(t.idle.state)
+                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                            Text(t.idle.status)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(t.idle.status == "已启用" ? .green : (t.idle.status == "已回退" ? .orange : .secondary))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill((t.idle.status == "已启用" ? Color.green : Color.secondary).opacity(0.14)))
+                        }
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("调用计数")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("成功 \(t.idle.ok) · 错误 \(t.idle.errors)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.035)))
+                .help("machdep.x1e_idle：启动时选定的空闲请求状态，调用成功计数不直接等同硬件驻留时间")
+
+                // DDR / LLCC 带宽请求行
+                if !t.memoryRequests.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("DDR / LLCC 带宽请求 (memlat)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(t.memoryRequests)
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.035)))
+                }
+
+                // 30 列 CSV 功耗采样录制
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("30 列 CSV 功耗录制（严格记录真新帧）")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if store.isRecordingCapture {
+                            HStack(spacing: 4) {
+                                Circle().fill(Color.red).frame(width: 6, height: 6)
+                                Text("剩 \(store.captureRemainingSec)s")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        HStack(spacing: 3) {
+                            ForEach([3, 5, 10], id: \.self) { m in
+                                let selected = (captureMinutes == m)
+                                Button {
+                                    captureMinutes = m
+                                } label: {
+                                    Text("\(m)分")
+                                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4.5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(selected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.04))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(store.isRecordingCapture)
+                            }
+                        }
+
+                        Spacer()
+
+                        Button {
+                            store.actionDelegate?.handleToggleCapturePower(minutes: captureMinutes)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: store.isRecordingCapture ? "stop.fill" : "record.circle")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(store.isRecordingCapture ? "结束并保存" : "采集 CSV")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(store.isRecordingCapture ? Color.white : Color.accentColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(store.isRecordingCapture ? Color.red : Color.accentColor.opacity(0.15))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if !store.captureStatus.isEmpty {
+                        Text(store.captureStatus)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.top, 4)
+        } label: {
+            HStack(spacing: 6) {
+                Label("硬件诊断与 CSV 功耗录制", systemImage: "waveform.path.ecg")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if store.isRecordingCapture {
+                    HStack(spacing: 4) {
+                        Circle().fill(Color.red).frame(width: 5, height: 5)
+                        Text("录制中 \(store.captureRemainingSec)s")
+                            .font(.system(size: 10, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.red)
+                    }
+                } else if t.idle.isAvailable {
+                    Text("PSCI \(t.idle.state) · \(t.idle.status)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(12)
+        .background(cardBackground)
+        .overlay(cardBorder)
+    }
+
+    // MARK: - 折叠抽屉 2：高级内核调试与偏好设置
 
     private var advancedDrawerCard: some View {
         DisclosureGroup(isExpanded: $showAdvancedTuning) {
             VStack(alignment: .leading, spacing: 9) {
                 Divider().opacity(0.4).padding(.top, 4)
 
-                // 内核调试开关
                 tuningToggleRow(
                     title: "[实验] 开启 GPU Slumber 空闲休眠",
                     isOn: store.thermal.gpuSlumberMode > 0
@@ -559,7 +838,6 @@ struct DashboardView: View {
                     isOn: store.thermal.ddrBwFloor == 0
                 ) { store.actionDelegate?.handleToggleDdrFloorOff() }
 
-                // CPU 调度与定频
                 HStack {
                     Text("CPU 调度 / 定频")
                         .font(.system(size: 11, weight: .medium))
@@ -578,7 +856,6 @@ struct DashboardView: View {
                     .frame(maxWidth: 195)
                 }
 
-                // SoC 软温控墙
                 HStack {
                     Text("SoC 软温控墙")
                         .font(.system(size: 11, weight: .medium))
@@ -607,7 +884,6 @@ struct DashboardView: View {
 
                 Divider().opacity(0.4)
 
-                // 菜单栏显示样式与系统偏好
                 HStack {
                     Text("菜单栏显示样式")
                         .font(.system(size: 11, weight: .medium))

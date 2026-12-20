@@ -3,6 +3,9 @@ import Foundation
 
 /// SwiftUI 仪表盘操作回调协议（与 AppController 解耦）
 protocol DashboardActionDelegate: AnyObject {
+    func handleSelectStrategy(_ strategy: ControlStrategy)
+    func handleRestoreNativeGov()
+    func handleToggleCapturePower(minutes: Int)
     func handleSelectBatteryPreset(_ preset: BatteryLimitPreset)
     func handleSelectThermalProfile(_ profile: ThermalProfilePreset)
     func handleSelectEcFanMode(_ mode: EcFanMode)
@@ -31,6 +34,12 @@ final class TelemetryStore: ObservableObject {
     /// 界面可见性标志（Popover 打开或悬浮窗可见时为 true）
     var isUIVisible: Bool = false
 
+    @Published var strategy: ControlStrategy = .nativeSmart
+    @Published var policyStatus: String = ""
+    @Published var isRecordingCapture: Bool = false
+    @Published var captureRemainingSec: Int = 0
+    @Published var captureStatus: String = ""
+
     @Published var battery = BatteryTelemetry()
     @Published var thermal = ThermalTelemetry()
     @Published var cpuSnapshot = CpuLoadSnapshot()
@@ -43,9 +52,9 @@ final class TelemetryStore: ObservableObject {
     @Published var showBatterySystemOverlay: Bool = true
 
     // 控制策略状态
-    @Published var isAutoQuietActive: Bool = true
+    @Published var isAutoQuietActive: Bool = false
     @Published var autoStage: AutoPerfStage = .s0Quiet
-    @Published var matchedProfile: ThermalProfilePreset? = .autoQuiet
+    @Published var matchedProfile: ThermalProfilePreset? = nil
     @Published var ecBoostOverlay: EcBoostOverlayKind = .none
     @Published var ecBoostElapsedSec: Int = 0
     @Published var ecBoostMaxSec: Int = 60
