@@ -87,6 +87,25 @@ sudo visudo -c -f /etc/sudoers.d/x1e-battery-set
 
 ---
 
+## 配套 EC 固件（Yoga Slim 7x `83ED` · 搭配 BIOS `NHCN62WW`）
+
+> ⚠️ **刷写前务必插牢原装 65W 电源，确认 `BIOS Flip to Boot = Disabled`，并在 OpenABL 中先执行 `Export EC firmware` 备份原机固件！** 详见 [docs/EC维护保养手册_EC63-quiet55.md](docs/EC维护保养手册_EC63-quiet55.md)。
+
+| 文件 | 大小 | SHA-256（前 16 位） | 说明 |
+| :--- | ---: | :--- | :--- |
+| `firmware/EC163-v3-port-quiet55-64KiB.bin` | `65,536 B` | `d7987e7ba14ce474` | **当前主力修改版**：`EC 00.63.00` + `v3` 工程机补丁 + `Mode 0x11` `55 °C` 零噪静音曲线 + `0x7FE6=65 °C` |
+| `firmware/ec62-power-FnLock-S5-wake-v3-combined-128KiB.img` | `131,072 B` | `7b5a8b432b8660f4` | **EC62 黄金回滚底包**：`EC62 + v3` 修复电源键 / FnLock / S5 唤醒底包（即 ESP 中备份的 `ec62-fix.bin`） |
+| `firmware/EC163-v3-port-payload-64KiB.bin` | `65,536 B` | `e05cd50c1ce474af` | **EC63-v3 原曲线底包**：含 `00.63.00` 深睡防竞态修复与 `v3` 补丁，保留原厂三套风扇曲线 |
+| `firmware/build_ec163_quiet55_portable.py` | `7,831 B` | `e616d6f873593a15` | 通用复现与风扇曲线微调脚本（基于原曲线底包重编并自动重算三组硬件校验和） |
+| `firmware/openabl/openabl.efi` | `236,544 B` | `725c45813a37e852` | UEFI 环境下安全刷写 / 导出备份 EC 固件的 OpenABL 刷写器 |
+
+刷写前校验完整性：
+```bash
+cd firmware && shasum -a 256 -c SHA256SUMS.txt
+```
+
+---
+
 ## 目录结构
 
 ```text
@@ -105,6 +124,14 @@ X1EControlBar/
 │   └── AppController.swift      # 状态栏双交互、悬浮窗管理、速冷与高温联动主控
 ├── Tests/
 │   └── verify_estimator.swift   # 功耗模型单调性、区间校准、离电约束与缓冲单测
+├── firmware/
+│   ├── EC163-v3-port-quiet55-64KiB.bin                   # 当前主力 EC63-quiet55 静音修改版
+│   ├── ec62-power-FnLock-S5-wake-v3-combined-128KiB.img  # EC62 黄金回滚底包
+│   ├── EC163-v3-port-payload-64KiB.bin                   # EC63-v3 原曲线底包
+│   ├── build_ec163_quiet55_portable.py                   # 曲线复现与微调脚本
+│   ├── openabl/openabl.efi                               # OpenABL UEFI 刷写工具
+│   └── SHA256SUMS.txt                                    # 固件 SHA-256 校验清单
 └── docs/
-    └── preview-v1.4.0.png       # v1.4.0 仪表盘预览图
+    ├── preview-v1.4.0.png                                # v1.4.0 仪表盘预览图
+    └── EC维护保养手册_EC63-quiet55.md                     # EC 刷写、回滚与保养手册
 ```
