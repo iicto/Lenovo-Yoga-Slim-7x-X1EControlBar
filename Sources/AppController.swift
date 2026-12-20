@@ -7,6 +7,16 @@ import SwiftUI
 final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenuDelegate, DashboardActionDelegate {
     private enum PrefKeys {
         static let displayStyle = "displayStyle"
+        static let showBarBattery = "showBarBattery"
+        static let showBarCpuPower = "showBarCpuPower"
+        static let showBarTemperature = "showBarTemperature"
+        static let showBarFan = "showBarFan"
+        static let showBarCurrent = "showBarCurrent"
+        static let showBarPlugIcon = "showBarPlugIcon"
+        static let showBarNet = "showBarNet"
+        static let showBarCpuUsage = "showBarCpuUsage"
+        static let showBarMemory = "showBarMemory"
+        static let showBarGpu = "showBarGpu"
         static let autoRestoreOnLaunch = "autoRestoreOnLaunch"
         static let savedBatteryLimit = "savedBatteryLimit"
         static let savedThermalProfile = "savedThermalProfile"
@@ -19,6 +29,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     private let cpuSampler = CpuLoadSampler()
     private let autoGovernor = AutoGovernor()
     private let powerEstimator = CpuPowerEstimator()
+    private let systemSampler = SystemSampler()
     private let store = TelemetryStore()
 
     private var statusItem: NSStatusItem!
@@ -45,6 +56,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     private var thermal = ThermalTelemetry()
     private var cpuSnapshot = CpuLoadSnapshot()
     private var cpuPower = CpuPowerSnapshot()
+    /// 菜单栏最近一次系统采样（用于网速等状态栏直显项）
+    private var barSystem = SystemTelemetry()
     private var isAutoQuietActive: Bool = true
     private var lastErrorMessage: String?
 
@@ -56,12 +69,43 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         set { defaults.set(newValue, forKey: PrefKeys.autoEcThermalAssist) }
     }
 
-    private var currentDisplayStyle: StatusBarDisplayStyle {
+    private var currentDisplayOptions: StatusBarDisplayOptions {
         get {
-            let raw = defaults.string(forKey: PrefKeys.displayStyle) ?? ""
-            return StatusBarDisplayStyle(rawValue: raw) ?? .withCpuPower
+            // 迁移：旧版 displayStyle 预设若存在，转成逐项开关
+            if let legacy = defaults.string(forKey: PrefKeys.displayStyle) {
+                switch legacy {
+                case "compact": return StatusBarDisplayOptions(showBattery: true, showCpuPower: false, showTemperature: true, showFan: true, showCurrent: false)
+                case "withCurrent": return StatusBarDisplayOptions(showBattery: true, showCpuPower: false, showTemperature: true, showFan: true, showCurrent: true)
+                case "minimal": return StatusBarDisplayOptions(showBattery: true, showCpuPower: false, showTemperature: false, showFan: false, showCurrent: false)
+                default: break
+                }
+            }
+            var o = StatusBarDisplayOptions()
+            o.showBattery = defaults.object(forKey: PrefKeys.showBarBattery) as? Bool ?? true
+            o.showCpuPower = defaults.object(forKey: PrefKeys.showBarCpuPower) as? Bool ?? true
+            o.showTemperature = defaults.object(forKey: PrefKeys.showBarTemperature) as? Bool ?? true
+            o.showFan = defaults.object(forKey: PrefKeys.showBarFan) as? Bool ?? true
+            o.showCurrent = defaults.object(forKey: PrefKeys.showBarCurrent) as? Bool ?? false
+            o.showNet = defaults.object(forKey: PrefKeys.showBarNet) as? Bool ?? false
+            o.showCpuUsage = defaults.object(forKey: PrefKeys.showBarCpuUsage) as? Bool ?? false
+            o.showMemory = defaults.object(forKey: PrefKeys.showBarMemory) as? Bool ?? false
+            o.showGpu = defaults.object(forKey: PrefKeys.showBarGpu) as? Bool ?? false
+            o.showPlugIcon = defaults.object(forKey: PrefKeys.showBarPlugIcon) as? Bool ?? true
+            return o
         }
-        set { defaults.set(newValue.rawValue, forKey: PrefKeys.displayStyle) }
+        set {
+            defaults.set(newValue.showBattery, forKey: PrefKeys.showBarBattery)
+            defaults.set(newValue.showCpuPower, forKey: PrefKeys.showBarCpuPower)
+            defaults.set(newValue.showTemperature, forKey: PrefKeys.showBarTemperature)
+            defaults.set(newValue.showFan, forKey: PrefKeys.showBarFan)
+            defaults.set(newValue.showCurrent, forKey: PrefKeys.showBarCurrent)
+            defaults.set(newValue.showPlugIcon, forKey: PrefKeys.showBarPlugIcon)
+            defaults.set(newValue.showNet, forKey: PrefKeys.showBarNet)
+            defaults.set(newValue.showCpuUsage, forKey: PrefKeys.showBarCpuUsage)
+            defaults.set(newValue.showMemory, forKey: PrefKeys.showBarMemory)
+            defaults.set(newValue.showGpu, forKey: PrefKeys.showBarGpu)
+            defaults.removeObject(forKey: PrefKeys.displayStyle)
+        }
     }
 
     private var autoRestoreOnLaunch: Bool {
@@ -348,7 +392,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
         let hosting = NSHostingController(rootView: DashboardView(store: store))
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 660),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 660),
             styleMask: [.titled, .closable, .miniaturizable, .utilityWindow],
             backing: .buffered,
             defer: false
@@ -363,7 +407,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         panel.isReleasedWhenClosed = false
         panel.delegate = self
         panel.contentViewController = hosting
-        panel.setContentSize(NSSize(width: 400, height: 660))
+        panel.setContentSize(NSSize(width: 420, height: 660))
         panel.center()
         panel.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
@@ -507,8 +551,18 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             isDemoMode: bridge.isDemoMode
         )
 
+        // 菜单栏直显项（CPU 占用/内存/GPU/网速）需要的系统采样：即使面板收起也要持续更新
+        let opts = currentDisplayOptions
+        if opts.needsSystemSample && !store.isUIVisible {
+            barSystem = systemSampler.sample(full: opts.showGpu)
+        }
+
         updateStatusBarAppearance()
         if store.isUIVisible {
+            // 面板可见：总览页只需轻量数据，系统页才做 GPU/显示/存储/运行时长等 IOKit 读取
+            let needFull = (store.activeTab == .system)
+            barSystem = systemSampler.sample(full: needFull)
+            store.system = barSystem
             pushStateToStore()
         }
     }
@@ -661,7 +715,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         store.ecBoostElapsedSec = ecBoostElapsedSec
         store.ecBoostMaxSec = manualQuickCoolMaxSec
         store.autoEcThermalAssistEnabled = autoEcThermalAssistEnabled
-        store.displayStyle = currentDisplayStyle
+        store.displayOptions = currentDisplayOptions
         store.autoRestoreOnLaunch = autoRestoreOnLaunch
         store.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
         store.lastErrorMessage = lastErrorMessage
@@ -669,6 +723,10 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
     private func updateStatusBarAppearance() {
         guard let button = statusItem.button else { return }
+        let opts = currentDisplayOptions
+        // 菜单栏项始终可见，避免全部关闭后用户无法再点开恢复；全关时回退显示图标
+        statusItem.isVisible = true
+        let forceIconFallback = (opts.isTextEmpty && !opts.showPlugIcon)
 
         let symbolName: String
         if battery.isLimited && battery.shipLimitHeld {
@@ -678,10 +736,14 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         } else {
             symbolName = "battery.75percent"
         }
-        if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "X1E 电源与散热状态") {
-            image.isTemplate = true
-            button.image = image
-            button.imagePosition = .imageLeading
+        if opts.showPlugIcon || forceIconFallback {
+            if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "X1E 电源与散热状态") {
+                image.isTemplate = true
+                button.image = image
+                button.imagePosition = .imageLeading
+            }
+        } else {
+            button.image = nil
         }
 
         let tempText = thermal.tsensValid ? String(format: "%.0f°C", thermal.maxTempC) : "--°C"
@@ -699,16 +761,20 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         let ecBoardTip = thermal.ecTempC >= 0 ? " | 板温 \(thermal.ecTempC)°C" : ""
 
         let titleText: String
-        switch currentDisplayStyle {
-        case .compact:
-            titleText = " \(battery.percent)%\(limitBadge) · \(tempText) · \(fanText)"
-        case .withCpuPower:
-            titleText = " \(battery.percent)%\(limitBadge) · \(cpuPowerText) · \(tempText) · \(fanText)"
-        case .withCurrent:
-            titleText = " \(battery.percent)%\(limitBadge) \(currentSigned) · \(tempText) · \(fanText)"
-        case .minimal:
-            let overlaySuffix = fanPrefix.isEmpty ? "" : " \(fanPrefix)"
-            titleText = " \(battery.percent)%\(limitBadge)\(overlaySuffix)"
+        if opts.isTextEmpty {
+            titleText = ""
+        } else {
+            var parts: [String] = []
+            if opts.showBattery { parts.append("\(battery.percent)%\(limitBadge)") }
+            if opts.showCpuPower { parts.append(cpuPowerText) }
+            if opts.showCpuUsage, barSystem.cpuValid { parts.append(String(format: "CPU %.0f%%", barSystem.cpuTotalPct)) }
+            if opts.showMemory, barSystem.memValid { parts.append("内存 \(Int(barSystem.memUsedPct.rounded()))%") }
+            if opts.showGpu, barSystem.gpuValid { parts.append("GPU \(barSystem.gpuFreqMhz)M") }
+            if opts.showTemperature { parts.append(tempText) }
+            if opts.showFan { parts.append(fanText) }
+            if opts.showCurrent { parts.append(currentSigned) }
+            if opts.showNet, barSystem.netValid { parts.append("↓\(X1EFormat.rate(barSystem.rxBps)) ↑\(X1EFormat.rate(barSystem.txBps))") }
+            titleText = " " + parts.joined(separator: " · ")
         }
 
         let attrs: [NSAttributedString.Key: Any] = [
@@ -849,8 +915,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         applySingleSysctl("debug.x1e_thermal_limit_c", value: Int32(tempC))
     }
 
-    func handleSelectDisplayStyle(_ style: StatusBarDisplayStyle) {
-        currentDisplayStyle = style
+    func handleSetDisplayOptions(_ options: StatusBarDisplayOptions) {
+        currentDisplayOptions = options
         refreshAllTelemetry(recordPowerPoint: false)
     }
 

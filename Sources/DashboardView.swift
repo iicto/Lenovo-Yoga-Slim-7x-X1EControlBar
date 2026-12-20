@@ -22,6 +22,10 @@ struct DashboardView: View {
             headerBar
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
+                .padding(.bottom, 6)
+
+            tabSwitcher
+                .padding(.horizontal, 12)
                 .padding(.bottom, 8)
 
             Divider().opacity(0.5)
@@ -30,7 +34,7 @@ struct DashboardView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     cardsStack
                 }
-                .frame(maxHeight: 590)
+                .frame(maxHeight: 720)
             } else {
                 cardsStack
             }
@@ -41,7 +45,7 @@ struct DashboardView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
         }
-        .frame(width: 400)
+        .frame(width: 420)
         .background {
             if useScrollView {
                 Rectangle().fill(.ultraThinMaterial)
@@ -55,19 +59,105 @@ struct DashboardView: View {
         }
     }
 
+    /// 自绘分段控件（比系统 NSSegmentedControl 更贴合磨砂卡片风格，且可离屏渲染）
+    private var tabSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(TelemetryStore.DashboardTab.allCases) { tab in
+                let selected = store.activeTab == tab
+                Button {
+                    store.activeTab = tab
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selected ? Color.primary.opacity(0.14) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+    }
+
     private var cardsStack: some View {
         VStack(spacing: 10) {
             if let errorMsg = store.lastErrorMessage, !errorMsg.isEmpty {
                 errorBanner(message: errorMsg)
             }
 
-            PowerCurveView(store: store)
-            thermalControlCard
-            batteryControlCard
-            advancedDrawerCard
+            switch store.activeTab {
+            case .overview:
+                summaryStrip
+                PowerCurveView(store: store)
+                thermalControlCard
+                batteryControlCard
+                advancedDrawerCard
+            case .system:
+                SystemPanelsView(system: store.system)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+    }
+
+    /// 总览顶部“一眼看全”摘要：CPU 功率 · 风扇 · SoC 温度 · 电量
+    private var summaryStrip: some View {
+        let fanText = store.thermal.ecFanRpm >= 0 ? "\(store.thermal.ecFanRpm)" : "--"
+        let socText = store.thermal.tsensValid ? String(format: "%.0f", store.thermal.maxTempC) : "--"
+        let powerText = String(format: "%.1f", store.cpuPower.totalWatts)
+        let batteryText = "\(store.battery.percent)"
+        let sys = store.system
+        let cpuText = sys.cpuValid ? String(format: "%.0f", sys.cpuTotalPct) : "--"
+        let memText = sys.memValid ? "\(Int(sys.memUsedPct.rounded()))" : "--"
+        let gpuText = sys.gpuValid ? "\(sys.gpuFreqMhz)" : "--"
+        let netText = sys.netValid ? X1EFormat.rate(sys.rxBps) : "--"
+        return VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                summaryPill(icon: "bolt.fill", value: "\(powerText)", unit: "W CPU", tint: .cyan)
+                summaryPill(icon: "fanblades.fill", value: fanText, unit: "RPM", tint: .blue)
+                summaryPill(icon: "thermometer.medium", value: socText, unit: "°C", tint: .orange)
+                summaryPill(icon: "battery.75percent", value: batteryText, unit: "%", tint: .green)
+            }
+            HStack(spacing: 8) {
+                summaryPill(icon: "cpu", value: cpuText, unit: "% CPU", tint: .teal)
+                summaryPill(icon: "memorychip", value: memText, unit: "% 内存", tint: .indigo)
+                summaryPill(icon: "cube.transparent", value: gpuText, unit: "MHz GPU", tint: .purple)
+                summaryPill(icon: "arrow.down.circle", value: netText.replacingOccurrences(of: " B/s", with: "").replacingOccurrences(of: "/s", with: ""), unit: "网速", tint: .cyan)
+            }
+        }
+    }
+
+    private func summaryPill(icon: String, value: String, unit: String, tint: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(value)
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                Text(unit)
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
     }
 
     // MARK: - 顶栏
@@ -91,7 +181,7 @@ struct DashboardView: View {
                 HStack(spacing: 5) {
                     Text("Yoga Slim 7x 控制台")
                         .font(.system(size: 13.5, weight: .bold))
-                    Text("v1.4")
+                    Text("v1.5")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
@@ -607,23 +697,56 @@ struct DashboardView: View {
 
                 Divider().opacity(0.4)
 
-                // 菜单栏显示样式与系统偏好
-                HStack {
-                    Text("菜单栏显示样式")
-                        .font(.system(size: 11, weight: .medium))
-                    Spacer()
-                    Picker("", selection: Binding(
-                        get: { store.displayStyle },
-                        set: { store.actionDelegate?.handleSelectDisplayStyle($0) }
-                    )) {
-                        ForEach(StatusBarDisplayStyle.allCases) { style in
-                            Text(style.shortTitle).tag(style)
-                        }
+                // 菜单栏显示项：逐项勾选
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("菜单栏显示项")
+                            .font(.system(size: 11, weight: .medium))
+                        Spacer()
+                        Text(store.displayOptions.summary)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .frame(maxWidth: 150)
+                    displayToggleRow("电量（含限充标记）", isOn: store.displayOptions.showBattery) {
+                        var o = store.displayOptions; o.showBattery.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
+                    displayToggleRow("状态图标（电池 / 电源插头）", isOn: store.displayOptions.showPlugIcon) {
+                        var o = store.displayOptions; o.showPlugIcon.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
+                    displayToggleRow("CPU 实时功率", isOn: store.displayOptions.showCpuPower) {
+                        var o = store.displayOptions; o.showCpuPower.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
+                    displayToggleRow("CPU 占用率", isOn: store.displayOptions.showCpuUsage) {
+                        var o = store.displayOptions; o.showCpuUsage.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
+                    displayToggleRow("内存占用", isOn: store.displayOptions.showMemory) {
+                        var o = store.displayOptions; o.showMemory.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
+                    displayToggleRow("GPU 频率", isOn: store.displayOptions.showGpu) {
+                        var o = store.displayOptions; o.showGpu.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
+                    displayToggleRow("SoC 温度", isOn: store.displayOptions.showTemperature) {
+                        var o = store.displayOptions; o.showTemperature.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
+                    displayToggleRow("风扇转速", isOn: store.displayOptions.showFan) {
+                        var o = store.displayOptions; o.showFan.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
+                    displayToggleRow("电池电流", isOn: store.displayOptions.showCurrent) {
+                        var o = store.displayOptions; o.showCurrent.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
+                    displayToggleRow("实时网速", isOn: store.displayOptions.showNet) {
+                        var o = store.displayOptions; o.showNet.toggle()
+                        store.actionDelegate?.handleSetDisplayOptions(o)
+                    }
                 }
 
                 tuningToggleRow(
@@ -658,6 +781,20 @@ struct DashboardView: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
         }
+    }
+
+    private func displayToggleRow(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 10.5, weight: .regular))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Toggle("", isOn: Binding(get: { isOn }, set: { _ in action() }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+        }
+        .padding(.leading, 2)
     }
 
     // MARK: - 错误横幅与底栏

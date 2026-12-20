@@ -14,6 +14,10 @@ rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RES_DIR}"
 
 cp "${SCRIPT_DIR}/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
+# App 图标（沿用原 X1EStatus 的仪表盘图标，BSD-2-Clause-Patent, yzddmr6）
+if [ -f "${SCRIPT_DIR}/Resources/AppIcon.icns" ]; then
+    cp "${SCRIPT_DIR}/Resources/AppIcon.icns" "${RES_DIR}/AppIcon.icns"
+fi
 
 ARCH="${TARGET_ARCH:-$(uname -m)}"
 # 默认使用 macosx15.0 作为最低部署目标，编译产物可同时原生兼容 macOS 15 / 26 / 27
@@ -46,13 +50,13 @@ EOF
     EXTRA_SWIFTC_ARGS+=(-vfsoverlay "${VFS_TMP_DIR}/clt_fix.yaml")
 fi
 
-echo "== 编译 ${APP_NAME} v1.4.0 (${TARGET_TRIPLE}) =="
+echo "== 编译 ${APP_NAME} v1.5.0 (${TARGET_TRIPLE}) =="
 swiftc \
     -O \
     -swift-version 5 \
     -target "${TARGET_TRIPLE}" \
     -module-cache-path "/tmp/x1e_swift_modcache_${ARCH}" \
-    "${EXTRA_SWIFTC_ARGS[@]}" \
+    ${EXTRA_SWIFTC_ARGS[@]+"${EXTRA_SWIFTC_ARGS[@]}"} \
     -framework AppKit \
     -framework SwiftUI \
     -framework Combine \
@@ -62,7 +66,10 @@ swiftc \
     "${SCRIPT_DIR}/Sources/AutoGovernor.swift" \
     "${SCRIPT_DIR}/Sources/CpuPowerEstimator.swift" \
     "${SCRIPT_DIR}/Sources/SystemBridge.swift" \
+    "${SCRIPT_DIR}/Sources/SystemTelemetry.swift" \
+    "${SCRIPT_DIR}/Sources/SystemSampler.swift" \
     "${SCRIPT_DIR}/Sources/TelemetryStore.swift" \
+    "${SCRIPT_DIR}/Sources/SystemPanelsView.swift" \
     "${SCRIPT_DIR}/Sources/PowerCurveView.swift" \
     "${SCRIPT_DIR}/Sources/DashboardView.swift" \
     "${SCRIPT_DIR}/Sources/AppController.swift" \

@@ -407,31 +407,48 @@ enum EcBoostOverlayKind: Equatable {
     case autoThermalAssist    // autoQuiet 高温自动借调 0x15 压温，降温后自动回 0x11
 }
 
-// MARK: - 菜单栏展示样式
+// MARK: - 菜单栏展示项（逐项开关）
 
-enum StatusBarDisplayStyle: String, CaseIterable, Identifiable {
-    case compact = "compact"
-    case withCpuPower = "withCpuPower"
-    case withCurrent = "withCurrent"
-    case minimal = "minimal"
+/// 菜单栏内容可逐项勾选；顺序固定为 电量 → CPU 功率 → 温度 → 风扇 → 电流。
+/// 限充标记并入「电量」（如 82%(80%)）。全不勾仅保留图标。
+struct StatusBarDisplayOptions: Equatable {
+    var showBattery: Bool = true
+    var showCpuPower: Bool = true
+    var showCpuUsage: Bool = false
+    var showMemory: Bool = false
+    var showGpu: Bool = false
+    var showTemperature: Bool = true
+    var showFan: Bool = true
+    var showCurrent: Bool = false
+    var showNet: Bool = false
+    var showPlugIcon: Bool = true
 
-    var id: String { rawValue }
+    static let `default` = StatusBarDisplayOptions()
 
-    var shortTitle: String {
-        switch self {
-        case .compact: return "标准"
-        case .withCpuPower: return "含 CPU 功率"
-        case .withCurrent: return "详细电流"
-        case .minimal: return "极简"
-        }
+    /// 是否全部关闭（此时菜单栏只剩文字/空白）
+    var isTextEmpty: Bool {
+        !showBattery && !showCpuPower && !showCpuUsage && !showMemory && !showGpu
+            && !showTemperature && !showFan && !showCurrent && !showNet
     }
 
-    var displayTitle: String {
-        switch self {
-        case .compact: return "标准（电量 · 温度 · 风扇转速）"
-        case .withCpuPower: return "含功率（电量 · CPU 功率W · 温度 · 风扇）"
-        case .withCurrent: return "详细（电量 · 电流mA · 温度 · 风扇转速）"
-        case .minimal: return "极简（仅电量与限充标记）"
-        }
+    /// 任一需要系统采样（CPU 忙率/内存/GPU/网速）的项被勾选
+    var needsSystemSample: Bool {
+        showCpuUsage || showMemory || showGpu || showNet
+    }
+
+    var summary: String {
+        var parts: [String] = []
+        if showPlugIcon { parts.append("图标") }
+        if showBattery { parts.append("电量") }
+        if showCpuPower { parts.append("功率") }
+        if showCpuUsage { parts.append("CPU") }
+        if showMemory { parts.append("内存") }
+        if showGpu { parts.append("GPU") }
+        if showTemperature { parts.append("温度") }
+        if showFan { parts.append("风扇") }
+        if showCurrent { parts.append("电流") }
+        if showNet { parts.append("网速") }
+        return parts.isEmpty ? "仅图标" : parts.joined(separator: " · ")
     }
 }
+
