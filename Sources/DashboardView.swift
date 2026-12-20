@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// X1EControlBar v1.5.0 现代化控制面板主视图（同时适配菜单栏 Popover 与独立悬浮窗）
+/// X1EControlBar v1.5.0 现代化控制面板主视图（默认深空暗黑圆角独立悬浮窗样式，兼顾菜单栏 Popover）
 struct DashboardView: View {
     @ObservedObject var store: TelemetryStore
     var useScrollView: Bool = true
     var defaultExpandDiagnostics: Bool = true
+    var useDarkCardStyle: Bool = false
+    var maxScrollHeight: CGFloat = 700
 
     @State private var showDiagnosticsCard: Bool = true
     @State private var showAdvancedTuning: Bool = false
@@ -24,16 +26,20 @@ struct DashboardView: View {
     init(
         store: TelemetryStore,
         useScrollView: Bool = true,
-        defaultExpandDiagnostics: Bool = true
+        defaultExpandDiagnostics: Bool = true,
+        useDarkCardStyle: Bool = false,
+        maxScrollHeight: CGFloat = 700
     ) {
         self.store = store
         self.useScrollView = useScrollView
         self.defaultExpandDiagnostics = defaultExpandDiagnostics
+        self.useDarkCardStyle = useDarkCardStyle
+        self.maxScrollHeight = maxScrollHeight
         self._showDiagnosticsCard = State(initialValue: defaultExpandDiagnostics)
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let content = VStack(spacing: 0) {
             headerBar
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
@@ -45,7 +51,7 @@ struct DashboardView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     cardsStack
                 }
-                .frame(maxHeight: 700)
+                .frame(maxHeight: maxScrollHeight)
             } else {
                 cardsStack
             }
@@ -58,15 +64,27 @@ struct DashboardView: View {
         }
         .frame(width: 404)
         .background {
-            if useScrollView {
-                Rectangle().fill(.ultraThinMaterial)
-            } else {
+            if useDarkCardStyle || !useScrollView {
                 LinearGradient(
                     colors: [Color(red: 0.12, green: 0.13, blue: 0.16), Color(red: 0.09, green: 0.10, blue: 0.13)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
+            } else {
+                Rectangle().fill(.ultraThinMaterial)
             }
+        }
+
+        if useDarkCardStyle {
+            content
+                .environment(\.colorScheme, .dark)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                )
+        } else {
+            content
         }
     }
 
@@ -131,21 +149,29 @@ struct DashboardView: View {
 
             Spacer()
 
-            // 一键弹出 / 收回独立置顶悬浮窗
+            // 切换置顶 / 弹出悬浮窗
             Button {
-                store.actionDelegate?.handleToggleDetachedWindow()
+                if useDarkCardStyle {
+                    store.actionDelegate?.handleToggleAlwaysOnTop()
+                } else {
+                    store.actionDelegate?.handleToggleDetachedWindow()
+                }
             } label: {
-                Image(systemName: store.isDetachedWindowOpen ? "pin.fill" : "macwindow.on.rectangle")
+                let isPinned = useDarkCardStyle ? store.isAlwaysOnTop : store.isDetachedWindowOpen
+                let iconName = useDarkCardStyle
+                    ? (store.isAlwaysOnTop ? "pin.fill" : "pin.slash")
+                    : (store.isDetachedWindowOpen ? "pin.fill" : "macwindow.on.rectangle")
+                Image(systemName: iconName)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(store.isDetachedWindowOpen ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isPinned ? Color.accentColor : Color.secondary)
                     .frame(width: 26, height: 26)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(store.isDetachedWindowOpen ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
+                            .fill(isPinned ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
                     )
             }
             .buttonStyle(.plain)
-            .help(store.isDetachedWindowOpen ? "关闭独立悬浮窗" : "弹出为独立置顶悬浮窗实时盯盘")
+            .help(useDarkCardStyle ? (store.isAlwaysOnTop ? "取消窗口置顶" : "置顶显示悬浮窗") : "打开独立悬浮窗实时盯盘")
 
             // 立即刷新
             Button {
@@ -162,6 +188,24 @@ struct DashboardView: View {
             }
             .buttonStyle(.plain)
             .help("立即刷新全部遥测数据")
+
+            // 独立悬浮窗模式下提供精致收起按钮（无原生标题栏遮挡）
+            if useDarkCardStyle {
+                Button {
+                    store.actionDelegate?.handleToggleDetachedWindow()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("收起悬浮窗（点击菜单栏图标可随时再打开）")
+            }
         }
     }
 

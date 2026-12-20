@@ -20,6 +20,7 @@ protocol DashboardActionDelegate: AnyObject {
     func handleToggleAutoRestore()
     func handleToggleLaunchAtLogin()
     func handleToggleDetachedWindow()
+    func handleToggleAlwaysOnTop()
     func handleCopyDiagnosticSnapshot()
     func handleManualRefresh()
     func handleClearError()
@@ -65,6 +66,7 @@ final class TelemetryStore: ObservableObject {
     @Published var autoRestoreOnLaunch: Bool = true
     @Published var launchAtLoginEnabled: Bool = false
     @Published var isDetachedWindowOpen: Bool = false
+    @Published var isAlwaysOnTop: Bool = true
     @Published var isApplyingBatteryLimit: Bool = false
     @Published var lastErrorMessage: String? = nil
     @Published var copiedToastVisible: Bool = false

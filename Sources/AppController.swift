@@ -3,7 +3,13 @@ import Foundation
 import ServiceManagement
 import SwiftUI
 
-/// 菜单栏应用核心控制器：管理状态栏、现代化 SwiftUI Popover、独立悬浮窗、右键快捷菜单、策略调度与 CSV 功耗录制
+/// 支持成为键窗口的无边框深空暗黑圆角悬浮窗（无灰色标题栏遮挡，支持全背景拖拽）
+private final class FloatingDashboardPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// 菜单栏应用核心控制器：管理状态栏、深空暗黑独立悬浮窗、右键快捷菜单、策略调度与 CSV 功耗录制
 final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenuDelegate, DashboardActionDelegate {
     private enum PrefKeys {
         static let strategy = "controlStrategy"
@@ -26,6 +32,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var detachedPanel: NSPanel?
+    private var isAlwaysOnTop: Bool = true
+    private var hasPositionedPanelOnce: Bool = false
     private let contextMenu = NSMenu()
     private var tickTimer: Timer?
     private var tickCounter: Int = 0
@@ -334,7 +342,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
         guard let event = NSApp.currentEvent else {
-            togglePopover(relativeTo: sender)
+            toggleDetachedWindow(relativeTo: sender)
             return
         }
         let isRightClick = (event.type == .rightMouseUp) || event.modifierFlags.contains(.option)
@@ -346,7 +354,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             statusItem.menu = contextMenu
             sender.performClick(nil)
         } else {
-            togglePopover(relativeTo: sender)
+            // 左键点击菜单栏默认直接打开/收起深空暗黑圆角独立悬浮窗（完整展开卡片）
+            toggleDetachedWindow(relativeTo: sender)
         }
     }
 
@@ -372,45 +381,97 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         updateUIVisibilityFlag()
     }
 
-    private func openDetachedWindow() {
+    private func toggleDetachedWindow(relativeTo button: NSStatusBarButton?) {
+        if let panel = detachedPanel, panel.isVisible {
+            closeDetachedWindow()
+        } else {
+            openDetachedWindow(relativeTo: button)
+        }
+    }
+
+    private func openDetachedWindow(relativeTo button: NSStatusBarButton? = nil) {
         if popover.isShown {
             popover.performClose(nil)
         }
+
+        let screen = button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        // 按屏幕可见高度自适应最大展开高度（保留上下余量，尽量一屏全展开所有卡片，高分屏直出全卡片零滚动）
+        let targetPanelHeight = min(1130.0, max(640.0, visibleFrame.height - 20.0))
+        let maxScrollHeight = max(520.0, targetPanelHeight - 96.0)
+
         if let panel = detachedPanel {
+            panel.level = isAlwaysOnTop ? .floating : .normal
+            if !hasPositionedPanelOnce {
+                positionPanel(panel, relativeTo: button, in: visibleFrame)
+                hasPositionedPanelOnce = true
+            }
             panel.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             store.isDetachedWindowOpen = true
+            store.isAlwaysOnTop = isAlwaysOnTop
             updateUIVisibilityFlag()
             pushStateToStore()
             return
         }
 
-        let hosting = NSHostingController(rootView: DashboardView(store: store))
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 404, height: 740),
-            styleMask: [.titled, .closable, .miniaturizable, .utilityWindow],
+        let rootView = DashboardView(
+            store: store,
+            useScrollView: true,
+            defaultExpandDiagnostics: true,
+            useDarkCardStyle: true,
+            maxScrollHeight: maxScrollHeight
+        )
+        let hosting = NSHostingController(rootView: rootView)
+        hosting.view.wantsLayer = true
+        hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
+
+        let panel = FloatingDashboardPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 404, height: targetPanelHeight),
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        panel.title = "Yoga Slim 7x · 实时监控 v1.5"
-        panel.titlebarAppearsTransparent = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
         panel.isMovableByWindowBackground = true
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
-        panel.level = .floating
+        panel.level = isAlwaysOnTop ? .floating : .normal
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
         panel.delegate = self
         panel.contentViewController = hosting
-        panel.setContentSize(NSSize(width: 404, height: 740))
-        panel.center()
-        panel.orderFrontRegardless()
+
+        let fittedHeight = min(targetPanelHeight, max(640.0, hosting.view.fittingSize.height))
+        panel.setContentSize(NSSize(width: 404, height: fittedHeight))
+        positionPanel(panel, relativeTo: button, in: visibleFrame)
+        hasPositionedPanelOnce = true
+
+        panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
         detachedPanel = panel
         store.isDetachedWindowOpen = true
+        store.isAlwaysOnTop = isAlwaysOnTop
         updateUIVisibilityFlag()
         pushStateToStore()
+    }
+
+    /// 首次打开悬浮窗时精准停靠在菜单栏图标正下方偏右（确保不超出屏幕边界）
+    private func positionPanel(_ panel: NSPanel, relativeTo button: NSStatusBarButton?, in visibleFrame: NSRect) {
+        let size = panel.frame.size
+        var originX = visibleFrame.maxX - size.width - 12
+        var originY = visibleFrame.maxY - size.height - 8
+
+        if let btn = button, let btnWin = btn.window {
+            let btnRect = btnWin.convertToScreen(btn.convert(btn.bounds, to: nil))
+            let centeredX = btnRect.midX - size.width * 0.5
+            originX = min(visibleFrame.maxX - size.width - 12, max(visibleFrame.minX + 12, centeredX))
+            originY = max(visibleFrame.minY + 10, min(visibleFrame.maxY - size.height - 8, btnRect.minY - size.height - 8))
+        }
+        panel.setFrameOrigin(NSPoint(x: originX.rounded(), y: originY.rounded()))
     }
 
     private func closeDetachedWindow() {
@@ -744,6 +805,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         store.displayStyle = currentDisplayStyle
         store.autoRestoreOnLaunch = autoRestoreOnLaunch
         store.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+        store.isAlwaysOnTop = isAlwaysOnTop
         store.lastErrorMessage = lastErrorMessage
     }
 
@@ -805,7 +867,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         ]
         button.attributedTitle = NSAttributedString(string: titleText, attributes: attrs)
         let sysTip = cpuPower.batterySystemWatts.map { String(format: " | 整机 %.1fW", $0) } ?? ""
-        button.toolTip = "策略: \(strategy.shortTitle) | 电量 \(battery.percent)% | CPU \(cpuPowerText) (\(cpuPower.source.shortBadge))\(sysTip) | \(battery.stateLabel) \(currentSigned) | 限充 \(battery.limitStopSoc)% | SoC \(tempText)\(ecBoardTip) | 风扇 \(fanText) RPM\(autoBadge)\n左键打开仪表盘 · 右键快捷菜单"
+        button.toolTip = "策略: \(strategy.shortTitle) | 电量 \(battery.percent)% | CPU \(cpuPowerText) (\(cpuPower.source.shortBadge))\(sysTip) | \(battery.stateLabel) \(currentSigned) | 限充 \(battery.limitStopSoc)% | SoC \(tempText)\(ecBoardTip) | 风扇 \(fanText) RPM\(autoBadge)\n左键打开/收起独立悬浮窗 · 右键快捷菜单"
     }
 
     // MARK: - DashboardActionDelegate 交互处理
@@ -1068,11 +1130,13 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     }
 
     func handleToggleDetachedWindow() {
-        if store.isDetachedWindowOpen {
-            closeDetachedWindow()
-        } else {
-            openDetachedWindow()
-        }
+        toggleDetachedWindow(relativeTo: statusItem.button)
+    }
+
+    func handleToggleAlwaysOnTop() {
+        isAlwaysOnTop.toggle()
+        detachedPanel?.level = isAlwaysOnTop ? .floating : .normal
+        store.isAlwaysOnTop = isAlwaysOnTop
     }
 
     func handleCopyDiagnosticSnapshot() {
