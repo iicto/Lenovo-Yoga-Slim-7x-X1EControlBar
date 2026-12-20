@@ -387,7 +387,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
         let hosting = NSHostingController(rootView: DashboardView(store: store))
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 404, height: 675),
+            contentRect: NSRect(x: 0, y: 0, width: 404, height: 740),
             styleMask: [.titled, .closable, .miniaturizable, .utilityWindow],
             backing: .buffered,
             defer: false
@@ -402,7 +402,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         panel.isReleasedWhenClosed = false
         panel.delegate = self
         panel.contentViewController = hosting
-        panel.setContentSize(NSSize(width: 404, height: 675))
+        panel.setContentSize(NSSize(width: 404, height: 740))
         panel.center()
         panel.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)

@@ -4,9 +4,9 @@ import SwiftUI
 struct DashboardView: View {
     @ObservedObject var store: TelemetryStore
     var useScrollView: Bool = true
-    var defaultExpandDiagnostics: Bool = false
+    var defaultExpandDiagnostics: Bool = true
 
-    @State private var showDiagnosticsCard: Bool = false
+    @State private var showDiagnosticsCard: Bool = true
     @State private var showAdvancedTuning: Bool = false
     @State private var captureMinutes: Int = 5
 
@@ -24,7 +24,7 @@ struct DashboardView: View {
     init(
         store: TelemetryStore,
         useScrollView: Bool = true,
-        defaultExpandDiagnostics: Bool = false
+        defaultExpandDiagnostics: Bool = true
     ) {
         self.store = store
         self.useScrollView = useScrollView
@@ -45,7 +45,7 @@ struct DashboardView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     cardsStack
                 }
-                .frame(maxHeight: 610)
+                .frame(maxHeight: 700)
             } else {
                 cardsStack
             }
