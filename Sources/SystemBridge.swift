@@ -417,6 +417,41 @@ final class SystemBridge {
         return okGov && okKhz
     }
 
+    // MARK: - 仿 SoundSource 四扬声器音频 DSP 遥测
+
+    func readAudioDspTelemetry(preserveConfig: AudioStudioConfig? = nil) -> AudioDspTelemetry {
+        var tel = AudioDspTelemetry()
+        tel.customPresets = AudioConfigStore.shared.loadCustomPresets()
+        if isDemoMode {
+            tel.isAvailable = true
+            tel.config = preserveConfig ?? AudioDspPreset.macbook.defaultConfig
+            tel.hardware = AudioHardwareStatus(
+                available: true,
+                out4ch: true,
+                halClients: 1,
+                activeAmps: 4,
+                wooferPaDb: 3.0,
+                tweeterPaDb: 0.0,
+                rawStatus: "demo out4ch=1 pa_w=0x0c(+3.0dB) pa_t=0x0e(+0.0dB)"
+            )
+            return tel
+        }
+
+        let hw = AudioHardwareStatus.parse(rawStatus: readSysctlString("debug.x1e_audio_status") ?? "")
+        tel.hardware = hw
+        if let keep = preserveConfig {
+            tel.config = keep
+            tel.activeConfigPath = AudioConfigStore.userConfigPath
+        } else {
+            let loaded = AudioConfigStore.shared.loadConfig()
+            tel.config = loaded.config
+            tel.activeConfigPath = loaded.path
+        }
+        tel.isAvailable = hw.available || FileManager.default.fileExists(atPath: AudioConfigStore.userConfigPath)
+            || FileManager.default.fileExists(atPath: AudioConfigStore.systemConfigPath)
+        return tel
+    }
+
     // MARK: - 诊断快照导出
 
     func buildDiagnosticSnapshot(
@@ -459,8 +494,11 @@ final class SystemBridge {
             usbLine = "无有效 PLD 帧"
         }
 
+        let audioHw = AudioHardwareStatus.parse(rawStatus: isDemoMode ? "demo out4ch=1 pa_w=0x0c(+3.0dB) pa_t=0x0e(+0.0dB)" : (readSysctlString("debug.x1e_audio_status") ?? ""))
+        let audioCfg = AudioConfigStore.shared.loadConfig().config
+
         return """
-        === X1EControlBar v1.5.0 诊断快照 (\(ts)) ===
+        === X1EControlBar v1.6.0 诊断快照 (\(ts)) ===
         [策略与功耗概览]
         当前策略: \(strategy.shortTitle) (\(policyNote))
         功率来源: \(power.source.rawValue)\(power.pldHeld ? "（短保持帧）" : "")\(power.batteryClamped ? "（已按整机功耗自校验）" : "")
@@ -487,6 +525,12 @@ final class SystemBridge {
         内存带宽 (debug.x1e_memlat_status): \(memlatStr)
         调校参数: gov=\(t.cpufreqGov) khz=\(t.cpufreqKhz) input_boost=\(t.inputBoost) ddr_bw_floor=\(t.ddrBwFloor) thermal_limit_c=\(t.thermalLimitC)
         GPU 参数: slumber=\(t.gpuSlumberMode) opp_lock=\(t.gpuOppLock) anim_opp=\(t.gpuAnimOpp) compute_boost=\(t.gpuComputeBoost) swap_opp=\(t.gpuDcvsSwapOpp) dcvs_target=\(t.gpuDcvsTarget)
+
+        [仿 SoundSource 四扬声器音频 DSP]
+        当前预设: \(audioCfg.activePreset.title) (\(audioCfg.preset)) | Bypass=\(audioCfg.bypass) | 映射=\(audioCfg.channelMap) | solo=\(audioCfg.soloChannel)
+        声学参数: 分频=\(Int(audioCfg.crossoverHz))Hz 高通=\(Int(audioCfg.wooferHpfHz))Hz 低音=\(String(format: "%+.1fdB", audioCfg.wooferGainDb)) 高音=\(String(format: "%+.1fdB", audioCfg.tweeterGainDb)) 声场=\(String(format: "%.2f", audioCfg.stereoWidth)) 虚拟低音=\(String(format: "%.2f", audioCfg.bassHarmMix))
+        硬件状态: out4ch=\(audioHw.out4ch) WSA8845=\(audioHw.activeAmps)/4 \(audioHw.paSummaryText)
+        内核原文: \(audioHw.rawStatus.isEmpty ? "-" : audioHw.rawStatus)
         """
     }
 

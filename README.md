@@ -1,8 +1,8 @@
-# X1EControlBar v1.5.0
+# X1EControlBar v1.6.0
 
-**Lenovo Yoga Slim 7x (14Q8X9 / `83ED` · Snapdragon `X1E-78-100`) 原生 macOS 菜单栏电池、散热、PLD 硬件分路功耗与实时曲线控制台**
+**Lenovo Yoga Slim 7x (14Q8X9 / `83ED` · Snapdragon `X1E-78-100`) 原生 macOS 菜单栏电池、散热、PLD 硬件分路功耗、实时曲线与四扬声器音效工坊控制台**
 
-基于纯 Swift 5 + SwiftUI + AppKit + IOKit + ServiceManagement 构建，零第三方依赖、极低常驻开销。v1.5.0 深度融合 [Kanepan/X1EControlBar](https://github.com/Kanepan/X1EControlBar) 的 Yoga PLD 硬件实测、离电 GPU 节能、PSCI/DDR 诊断与 30 列 CSV 录制能力，同时全盘保留并解耦 `EC63-v3-quiet55` 协同温控、PMIC 硬件限充与现代化视觉交互。
+基于纯 Swift 5 + SwiftUI + AppKit + IOKit + ServiceManagement 构建，零第三方依赖、极低常驻开销。v1.6.0 在 v1.5.0（融合 [Kanepan/X1EControlBar](https://github.com/Kanepan/X1EControlBar) PLD 实测、离电 GPU 节能、PSCI/DDR 诊断、30 列 CSV 录制、深空暗黑圆角悬浮窗与 `EC63-quiet55` 温控）基础上，新增 **仿 SoundSource 原生「音效工坊」**，直连 4 颗 WSA8845 四扬声器 DSP V2.1 引擎（配套 [iicto/X1EAudio-MicNS](https://github.com/iicto/X1EAudio-MicNS)），实现 **0.15 秒免密码热切换**。
 
 <p align="center">
   <img src="docs/preview-v1.5.0.png" alt="X1EControlBar v1.5.0 现代化仪表盘、PLD 实测与实时功率曲线" width="420" />
@@ -10,7 +10,13 @@
 
 ---
 
-## 核心特性（v1.5.0 融合优化版）
+## 核心特性（v1.6.0 · 新增仿 SoundSource 音效工坊）
+
+### 0. 仿 SoundSource 四扬声器「音效工坊」（v1.6.0 新增）
+- **同窗分段切换，不额外占菜单栏图标**：顶栏一键切换 `电源与散热 | 音效工坊`，电源页顶部常驻 1 行极简音效状态快捷条，右键菜单新增「🎛 音效」子菜单支持一键盲切与 Bypass；
+- **13 套精心声学校准预设 + 自定义预设管理**：内置 `MacBook 旗舰 / 影院杜比 / 音乐高保真 / 清晰人声 / 超重低音 / 深夜护耳 / 播客电台 / 原声吉他 / 电子舞曲 / 游戏定位 / 会议通话 / 舒缓古典 / 室内扩音` 13 套预设与原始直通开关，支持自定义保存/删除预设；
+- **四维精调滑块 + 10 段 ISO 图形均衡器**：实时调节 `魔力增响 / 低音厚度 / 高音柔化 / 空间声场` 及 `31 Hz – 16 kHz` 10 段垂直推子，60 ms 防抖免密码原子写入 `/Users/Shared/X1EAudio/dsp.json`，驱动侧 0.15 秒平滑交叉淡变生效；
+- **硬件功放状态遥测**：底部直读内核 `debug.x1e_audio_status`，实时展示 `out4ch` 四通道激活态、4 颗 WSA8845 功放健康数及高低音硬件模拟推力（兼容新版 `pa_w/pa_t` 与旧版 `pa` 格式），同步写入「复制诊断快照」。
 
 ### 1. 统一四策略引擎 + 核心控制全模式解耦
 - **原生节能（推荐）**：保留内核原生动态调频（`gov=3`，Yoga 闲时可降至 `710.4 MHz`），离电时自动事务级降低 GPU 加速下限（`anim_opp=0 / swap_opp=3 / target=75`），插电、切换、休眠或退出时无损精准还原，并自动跳过已被外部工具修改的键；
@@ -42,7 +48,7 @@
 ## 快速安装
 
 ### 方式一：直接下载 Release 预编译 ARM64 安装包（推荐）
-前往本仓库 [Releases](https://github.com/iicto/X1EControlBar/releases) 下载 `X1EControlBar-v1.5.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
+前往本仓库 [Releases](https://github.com/iicto/X1EControlBar/releases) 下载 `X1EControlBar-v1.6.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
 
 ### 方式二：在 Yoga Slim 7x 本机原生编译
 ```bash

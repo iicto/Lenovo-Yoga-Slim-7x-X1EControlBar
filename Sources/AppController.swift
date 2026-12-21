@@ -60,6 +60,9 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     // 实时遥测缓存
     private var battery = BatteryTelemetry()
     private var thermal = ThermalTelemetry()
+    private var audio = AudioDspTelemetry()
+    private var audioSaveWorkItem: DispatchWorkItem?
+    private var lastAudioWriteAt: Date = .distantPast
     private var cpuSnapshot = CpuLoadSnapshot()
     private var cpuPower = CpuPowerSnapshot()
     private var isAutoQuietActive = false
@@ -500,7 +503,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         let sysPart = cpuPower.displayPld.map { String(format: "SYS %.1fW · ", $0.systemW) } ?? ""
         let header = NSMenuItem(
             title: String(
-                format: "Yoga Slim 7x v1.5 · %@CPU %.1fW · %d%% · %d RPM",
+                format: "Yoga Slim 7x v1.6 · %@CPU %.1fW · %d%% · %d RPM",
                 sysPart, cpuPower.totalWatts, battery.percent, max(0, thermal.ecFanRpm)
             ),
             action: nil,
@@ -512,6 +515,21 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
         let winTitle = store.isDetachedWindowOpen ? "收回独立悬浮窗" : "打开独立悬浮窗（实时盯盘）"
         contextMenu.addItem(makeContextItem(title: winTitle, action: #selector(ctxToggleDetachedWindow)))
+
+        // 仿 SoundSource 音效预设右键快捷子菜单（0.15 秒免密盲切）
+        let audioSub = NSMenu()
+        let audioToggleTitle = audio.config.bypass ? "🔊 开启音效处理" : "🔇 切换为原始直通 (Bypass)"
+        audioSub.addItem(makeContextItem(title: audioToggleTitle, action: #selector(ctxToggleAudioBypass)))
+        audioSub.addItem(.separator())
+        for (idx, preset) in AudioDspPreset.allCases.enumerated() where preset != .bypass {
+            let pItem = makeContextItem(title: "\(preset.title) · \(preset.subtitle)", action: #selector(ctxSelectAudioPreset(_:)), tag: idx)
+            pItem.state = (!audio.config.bypass && audio.config.activePreset == preset) ? .on : .off
+            audioSub.addItem(pItem)
+        }
+        let audioMenuTitle = audio.config.bypass ? "🎛 音效：原始直通" : "🎛 音效：\(audio.config.activePreset.title)"
+        let audioRoot = NSMenuItem(title: audioMenuTitle, action: nil, keyEquivalent: "")
+        audioRoot.submenu = audioSub
+        contextMenu.addItem(audioRoot)
 
         let coolTitle = ecBoostOverlay == .manualQuickCool ? "⏹ 停止一键速冷" : "❄️ 一键速冷至静音停转"
         let coolItem = makeContextItem(title: coolTitle, action: #selector(ctxToggleQuickCool))
@@ -562,6 +580,16 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         handleSelectBatteryPreset(preset)
     }
 
+    @objc private func ctxToggleAudioBypass() {
+        handleToggleAudioBypass(enabled: audio.config.bypass)
+    }
+
+    @objc private func ctxSelectAudioPreset(_ sender: NSMenuItem) {
+        let all = AudioDspPreset.allCases
+        guard sender.tag >= 0 && sender.tag < all.count else { return }
+        handleSelectAudioPreset(all[sender.tag])
+    }
+
     // MARK: - 1 秒节拍遥测采集、策略推进与曲线记录
 
     private func handleOneSecondTick() {
@@ -592,6 +620,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
         if didChangeControl || tickCounter % 2 == 0 || bridge.isDemoMode {
             battery = bridge.readBatteryTelemetry()
+            let preserveCfg = (Date().timeIntervalSince(lastAudioWriteAt) < 1.2) ? audio.config : nil
+            audio = bridge.readAudioDspTelemetry(preserveConfig: preserveCfg)
             if didChangeControl {
                 latestThermal = bridge.readThermalTelemetry()
                 thermal = latestThermal
@@ -753,6 +783,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     private func refreshAllTelemetry(recordPowerPoint: Bool = false) {
         battery = bridge.readBatteryTelemetry()
         thermal = bridge.readThermalTelemetry()
+        let preserveCfg = (Date().timeIntervalSince(lastAudioWriteAt) < 1.2) ? audio.config : nil
+        audio = bridge.readAudioDspTelemetry(preserveConfig: preserveCfg)
         healCpuFreqIfNeeded()
         updateNativeBatteryGpuPolicy()
 
@@ -791,6 +823,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         }
         store.battery = battery
         store.thermal = thermal
+        store.audio = audio
         store.cpuSnapshot = cpuSnapshot
         store.cpuPower = cpuPower
         store.powerHistory = powerEstimator.samples(for: store.selectedWindow)
@@ -1181,6 +1214,88 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
     func handleQuitApp() {
         NSApp.terminate(nil)
+    }
+
+    // MARK: - 仿 SoundSource 四扬声器音效工坊控制（0.15s 免密码实时热切）
+
+    private func persistAudioConfig(_ next: AudioStudioConfig, debounce: Bool) {
+        audio.config = next
+        store.audio.config = next
+        lastAudioWriteAt = Date()
+        audioSaveWorkItem?.cancel()
+
+        let writeBlock = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            if self.bridge.isDemoMode { return }
+            do {
+                try AudioConfigStore.shared.saveConfig(next)
+                DispatchQueue.main.async {
+                    self.lastErrorMessage = nil
+                    self.store.lastErrorMessage = nil
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.lastErrorMessage = "写入音效配置失败：\(error.localizedDescription)"
+                    self.store.lastErrorMessage = self.lastErrorMessage
+                }
+            }
+        }
+        audioSaveWorkItem = writeBlock
+        if debounce {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.06, execute: writeBlock)
+        } else {
+            DispatchQueue.global(qos: .userInitiated).async(execute: writeBlock)
+        }
+    }
+
+    func handleSelectAudioPreset(_ preset: AudioDspPreset) {
+        var next = preset.defaultConfig
+        // 严格保留已实听标定的物理通道映射 [1,0,3,2]，并自动退出单通道定位
+        next.channelMap = audio.config.channelMap
+        next.soloChannel = -1
+        persistAudioConfig(next, debounce: false)
+    }
+
+    func handleToggleAudioBypass(enabled: Bool) {
+        var next = audio.config
+        next.bypass = !enabled
+        persistAudioConfig(next, debounce: false)
+    }
+
+    func handleUpdateAudioConfig(_ config: AudioStudioConfig) {
+        persistAudioConfig(config, debounce: true)
+    }
+
+    func handleResetAudioSolo() {
+        var next = audio.config
+        next.soloChannel = -1
+        persistAudioConfig(next, debounce: false)
+    }
+
+    func handleSaveCustomAudioPreset(name: String) {
+        var list = audio.customPresets
+        if let idx = list.firstIndex(where: { $0.name == name }) {
+            list[idx].config = audio.config
+        } else {
+            list.append(CustomAudioPreset(name: name, config: audio.config))
+        }
+        AudioConfigStore.shared.saveCustomPresets(list)
+        audio.customPresets = list
+        store.audio.customPresets = list
+    }
+
+    func handleApplyCustomAudioPreset(_ preset: CustomAudioPreset) {
+        var next = preset.config
+        next.channelMap = audio.config.channelMap
+        next.soloChannel = -1
+        persistAudioConfig(next, debounce: false)
+    }
+
+    func handleDeleteCustomAudioPreset(id: UUID) {
+        let list = audio.customPresets.filter { $0.id != id }
+        AudioConfigStore.shared.saveCustomPresets(list)
+        audio.customPresets = list
+        store.audio.customPresets = list
     }
 
     private func yieldControlToManual() {

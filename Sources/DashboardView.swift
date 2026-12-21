@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// X1EControlBar v1.5.0 现代化控制面板主视图（默认深空暗黑圆角独立悬浮窗样式，兼顾菜单栏 Popover）
+/// X1EControlBar v1.6.0 现代化控制面板主视图（默认深空暗黑圆角独立悬浮窗样式，兼顾菜单栏 Popover 与仿 SoundSource 音效工坊）
 struct DashboardView: View {
     @ObservedObject var store: TelemetryStore
     var useScrollView: Bool = true
@@ -44,6 +44,18 @@ struct DashboardView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
+
+            // 顶部分段切换：电源与散热 | 仿 SoundSource 音效工坊
+            Picker("面板", selection: $store.selectedTab) {
+                ForEach(ControlBarTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
 
             Divider().opacity(0.5)
 
@@ -94,15 +106,60 @@ struct DashboardView: View {
                 errorBanner(message: errorMsg)
             }
 
-            strategyControlStrip
-            PowerCurveView(store: store)
-            thermalControlCard
-            batteryControlCard
-            diagnosticsAndCaptureCard
-            advancedDrawerCard
+            if store.selectedTab == .audio {
+                AudioStudioView(store: store)
+            } else {
+                audioQuickBar
+                strategyControlStrip
+                PowerCurveView(store: store)
+                thermalControlCard
+                batteryControlCard
+                diagnosticsAndCaptureCard
+                advancedDrawerCard
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+    }
+
+    /// 电源页顶部极简 1 行音效快捷条：一眼看清当前音效，点击直达仿 SoundSource 音效工坊
+    private var audioQuickBar: some View {
+        let cfg = store.audio.config
+        let hw = store.audio.hardware
+        return Button {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                store.selectedTab = .audio
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: cfg.bypass ? "speaker.slash.fill" : "hifispeaker.2.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(cfg.bypass ? Color.secondary : Color.accentColor)
+                Text("四扬声器音效")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(cfg.bypass ? "直通关闭" : cfg.activePreset.title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(cfg.bypass ? .secondary : Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill((cfg.bypass ? Color.secondary : Color.accentColor).opacity(0.14)))
+                Spacer()
+                if hw.available {
+                    Text(hw.paSummaryText)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(0.045)))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 顶栏
@@ -126,7 +183,7 @@ struct DashboardView: View {
                 HStack(spacing: 5) {
                     Text("Yoga Slim 7x 控制台")
                         .font(.system(size: 13.5, weight: .bold))
-                    Text("v1.5")
+                    Text("v1.6")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)

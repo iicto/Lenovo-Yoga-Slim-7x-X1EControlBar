@@ -1,6 +1,13 @@
 import Combine
 import Foundation
 
+/// 顶部主导航标签
+enum ControlBarTab: String, CaseIterable, Identifiable {
+    case system = "电源与散热"
+    case audio  = "音效工坊"
+    var id: String { rawValue }
+}
+
 /// SwiftUI 仪表盘操作回调协议（与 AppController 解耦）
 protocol DashboardActionDelegate: AnyObject {
     func handleSelectStrategy(_ strategy: ControlStrategy)
@@ -25,6 +32,14 @@ protocol DashboardActionDelegate: AnyObject {
     func handleManualRefresh()
     func handleClearError()
     func handleQuitApp()
+    // 仿 SoundSource 四扬声器 DSP 音效工坊操作
+    func handleSelectAudioPreset(_ preset: AudioDspPreset)
+    func handleToggleAudioBypass(enabled: Bool)
+    func handleUpdateAudioConfig(_ config: AudioStudioConfig)
+    func handleResetAudioSolo()
+    func handleSaveCustomAudioPreset(name: String)
+    func handleApplyCustomAudioPreset(_ preset: CustomAudioPreset)
+    func handleDeleteCustomAudioPreset(id: UUID)
 }
 
 /// 面向 SwiftUI 仪表盘的响应式状态仓库
@@ -47,8 +62,10 @@ final class TelemetryStore: ObservableObject {
     @Published var cpuPower = CpuPowerSnapshot()
     @Published var powerHistory: [PowerHistorySample] = []
     @Published var powerStats = PowerWindowStats()
+    @Published var audio = AudioDspTelemetry()
 
-    // 图表交互偏好（仅前端展示状态）
+    // 顶部分段标签与图表交互偏好（仅前端展示状态）
+    @Published var selectedTab: ControlBarTab = .system
     @Published var selectedWindow: PowerHistoryWindow = .oneMinute
     @Published var showBatterySystemOverlay: Bool = true
 
