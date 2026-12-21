@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// X1EControlBar v1.6.0 现代化控制面板主视图（默认深空暗黑圆角独立悬浮窗样式，兼顾菜单栏 Popover 与仿 SoundSource 音效工坊）
+/// X1EControlBar v1.7.0 现代化控制面板主视图（深空暗黑圆角独立悬浮窗，融合仿 SoundSource 四扬声器与 AI 降噪麦控制台）
 struct DashboardView: View {
     @ObservedObject var store: TelemetryStore
     var useScrollView: Bool = true
@@ -122,44 +122,71 @@ struct DashboardView: View {
         .padding(.vertical, 10)
     }
 
-    /// 电源页顶部极简 1 行音效快捷条：一眼看清当前音效，点击直达仿 SoundSource 音效工坊
+    /// 电源页顶部极简 1 行音麦双态快捷条：左半直达四扬声器，右半直达 AI 降噪麦并实时显示闭麦态
     private var audioQuickBar: some View {
         let cfg = store.audio.config
-        let hw = store.audio.hardware
-        return Button {
-            withAnimation(.easeInOut(duration: 0.15)) {
-                store.selectedTab = .audio
-            }
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: cfg.bypass ? "speaker.slash.fill" : "hifispeaker.2.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(cfg.bypass ? Color.secondary : Color.accentColor)
-                Text("四扬声器音效")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(cfg.bypass ? "直通关闭" : cfg.activePreset.title)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(cfg.bypass ? .secondary : Color.accentColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill((cfg.bypass ? Color.secondary : Color.accentColor).opacity(0.14)))
-                Spacer()
-                if hw.available {
-                    Text(hw.paSummaryText)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
+        let micDev = store.audio.micDevice
+        let micBadgeText: String = {
+            if cfg.micMute { return "已闭麦" }
+            if micDev.isNoiseReducedSelected { return cfg.micNsEnable ? "AI 降噪" : "降噪(直通)" }
+            if micDev.isRawSelected { return "原始麦" }
+            return "麦克风"
+        }()
+        let micTint: Color = cfg.micMute ? .red : (micDev.isNoiseReducedSelected ? .green : .secondary)
+
+        return HStack(spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    store.selectedAudioSubTab = .speaker
+                    store.selectedTab = .audio
                 }
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: cfg.bypass ? "speaker.slash.fill" : "hifispeaker.2.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(cfg.bypass ? Color.secondary : Color.accentColor)
+                    Text(cfg.bypass ? "扬声器直通" : cfg.activePreset.title)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7.5)
+                .frame(maxWidth: .infinity)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(0.045)))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+            .buttonStyle(.plain)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    store.selectedAudioSubTab = .mic
+                    store.selectedTab = .audio
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: cfg.micMute ? "mic.slash.fill" : "mic.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(micTint)
+                    Text(micBadgeText)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(cfg.micMute ? .red : .primary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7.5)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(cfg.micMute ? Color.red.opacity(0.14) : Color.primary.opacity(0.045)))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(cfg.micMute ? Color.red.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
     // MARK: - 顶栏
@@ -183,7 +210,7 @@ struct DashboardView: View {
                 HStack(spacing: 5) {
                     Text("Yoga Slim 7x 控制台")
                         .font(.system(size: 13.5, weight: .bold))
-                    Text("v1.6")
+                    Text("v1.7")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)

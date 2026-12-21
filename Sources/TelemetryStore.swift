@@ -40,6 +40,10 @@ protocol DashboardActionDelegate: AnyObject {
     func handleSaveCustomAudioPreset(name: String)
     func handleApplyCustomAudioPreset(_ preset: CustomAudioPreset)
     func handleDeleteCustomAudioPreset(id: UUID)
+    // AI 降噪麦克风控制操作（v1.7.0 新增）
+    func handleSelectDefaultMic(useNoiseReduced: Bool)
+    func handleToggleMicMute()
+    func handleSelectMicPreset(_ preset: MicNoisePreset)
 }
 
 /// 面向 SwiftUI 仪表盘的响应式状态仓库
@@ -66,6 +70,7 @@ final class TelemetryStore: ObservableObject {
 
     // 顶部分段标签与图表交互偏好（仅前端展示状态）
     @Published var selectedTab: ControlBarTab = .system
+    @Published var selectedAudioSubTab: AudioStudioSubTab = .speaker
     @Published var selectedWindow: PowerHistoryWindow = .oneMinute
     @Published var showBatterySystemOverlay: Bool = true
 

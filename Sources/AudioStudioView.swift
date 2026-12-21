@@ -10,6 +10,8 @@ struct AudioStudioView: View {
 
     private var cfg: AudioStudioConfig { store.audio.config }
     private var hw: AudioHardwareStatus { store.audio.hardware }
+    private var micDev: MicInputDeviceState { store.audio.micDevice }
+    private var micSt: MicRuntimeStatus { store.audio.micStatus }
 
     private var filteredPresets: [AudioDspPreset] {
         switch selectedCategory {
@@ -26,14 +28,30 @@ struct AudioStudioView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            masterHeaderCard
-            if cfg.soloChannel >= 0 {
-                soloWarningBanner
+            // 音效工坊内二级子页切换：🔊 四扬声器 | 🎙 AI 降噪麦
+            Picker("音频子页", selection: $store.selectedAudioSubTab) {
+                ForEach(AudioStudioSubTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
             }
-            presetSelectorCard
-            coreSlidersCard
-            geqCard
-            hardwareStatusCard
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+
+            if store.selectedAudioSubTab == .speaker {
+                masterHeaderCard
+                if cfg.soloChannel >= 0 {
+                    soloWarningBanner
+                }
+                presetSelectorCard
+                coreSlidersCard
+                geqCard
+                hardwareStatusCard
+            } else {
+                micMasterCard
+                micTuningCard
+                micStatusFooterCard
+            }
         }
     }
 
@@ -487,6 +505,323 @@ struct AudioStudioView: View {
             Text("映射 \(cfg.channelMap.map(String.init).joined())")
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(cardFill)
+        .overlay(cardBorder)
+    }
+
+    // MARK: - AI 降噪麦克风控制面板（v1.7.0 · 3 卡极简克制设计）
+
+    private var micMasterCard: some View {
+        let muted = cfg.micMute
+        let nsSelected = micDev.isNoiseReducedSelected
+        let rawSelected = micDev.isRawSelected
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        LinearGradient(
+                            colors: muted
+                                ? [Color.red.opacity(0.90), Color.orange.opacity(0.80)]
+                                : [Color(red: 0.12, green: 0.68, blue: 0.62), Color(red: 0.16, green: 0.50, blue: 0.94)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 5) {
+                        Text("AI 降噪麦克风")
+                            .font(.system(size: 12.5, weight: .bold))
+                        Text(muted ? "全局已闭麦" : "RNNoise 48kHz")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(muted ? .red : .green)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill((muted ? Color.red : Color.green).opacity(0.15)))
+                    }
+                    Text("默认输入：\(micDev.defaultDeviceName)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    store.actionDelegate?.handleToggleMicMute()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(muted ? "已闭麦" : "一键闭麦")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(muted ? .white : Color.red.opacity(0.92))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(muted ? Color.red : Color.red.opacity(0.14))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.red.opacity(muted ? 0.0 : 0.35), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("HAL 底层全局硬静音（同时切断 AI 降噪麦与原始双麦输出）")
+            }
+
+            // 一键切换系统默认输入设备：AI 降噪麦 <-> 原始双麦
+            HStack(spacing: 8) {
+                micDeviceOptionButton(
+                    title: "AI 降噪麦",
+                    subtitle: "RNNoise 会议推荐",
+                    symbol: "waveform.and.mic",
+                    selected: nsSelected,
+                    enabled: micDev.hasNoiseReducedDevice
+                ) {
+                    store.actionDelegate?.handleSelectDefaultMic(useNoiseReduced: true)
+                }
+
+                micDeviceOptionButton(
+                    title: "原始双麦",
+                    subtitle: "无处理原声采集",
+                    symbol: "mic",
+                    selected: rawSelected,
+                    enabled: micDev.hasRawDevice
+                ) {
+                    store.actionDelegate?.handleSelectDefaultMic(useNoiseReduced: false)
+                }
+            }
+        }
+        .padding(11)
+        .background(cardFill)
+        .overlay(cardBorder)
+    }
+
+    private func micDeviceOptionButton(
+        title: String,
+        subtitle: String,
+        symbol: String,
+        selected: Bool,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(selected ? .white : (enabled ? Color.accentColor : Color.secondary))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(selected ? .white : .primary)
+                    Text(enabled ? subtitle : "未检测到设备")
+                        .font(.system(size: 9))
+                        .foregroundStyle(selected ? Color.white.opacity(0.82) : .secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(
+                        selected
+                            ? AnyShapeStyle(LinearGradient(
+                                colors: [Color(red: 0.14, green: 0.62, blue: 0.72), Color(red: 0.20, green: 0.46, blue: 0.94)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ))
+                            : AnyShapeStyle(Color.primary.opacity(0.055))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(selected ? Color.clear : Color.primary.opacity(0.09), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1.0 : 0.55)
+    }
+
+    private var micTuningCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("降噪与拾音精调", systemImage: "slider.horizontal.3")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 5) {
+                    Text("RNNoise 降噪")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Toggle("", isOn: Binding(
+                        get: { cfg.micNsEnable },
+                        set: { val in
+                            var next = cfg
+                            next.micNsEnable = val
+                            store.actionDelegate?.handleUpdateAudioConfig(next)
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                }
+            }
+
+            // 三档场景快选：轻度自然 60% / 均衡会议 85% / 强力净噪 100%
+            HStack(spacing: 6) {
+                ForEach(MicNoisePreset.allCases) { preset in
+                    let isSel = cfg.micNsEnable && abs(cfg.micNsStrength - preset.strength) < 0.03 && (cfg.micVadGate == preset.vadGate)
+                    Button {
+                        store.actionDelegate?.handleSelectMicPreset(preset)
+                    } label: {
+                        VStack(spacing: 1.5) {
+                            Text(preset.title)
+                                .font(.system(size: 10.5, weight: isSel ? .bold : .medium))
+                            Text(preset.subtitle)
+                                .font(.system(size: 9, design: .monospaced))
+                                .opacity(0.8)
+                        }
+                        .foregroundStyle(isSel ? .white : .primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isSel ? Color.accentColor : Color.primary.opacity(0.055))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(isSel ? Color.clear : Color.primary.opacity(0.08), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // 两条核心精调滑块：降噪强度（干湿比）+ 前置拾音增益（带防爆音软限幅）
+            sliderRow(
+                title: "降噪强度",
+                icon: "wand.and.stars",
+                valueText: cfg.micNsEnable ? String(format: "%.0f%%", cfg.micNsStrength * 100.0) : "直通",
+                value: Binding(
+                    get: { cfg.micNsStrength * 100.0 },
+                    set: { v in
+                        var next = cfg
+                        next.micNsEnable = (v > 1.0)
+                        next.micNsStrength = min(1.0, max(0.0, v / 100.0))
+                        store.actionDelegate?.handleUpdateAudioConfig(next)
+                    }
+                ),
+                range: 0...100,
+                step: 5
+            )
+            .opacity(cfg.micNsEnable ? 1.0 : 0.65)
+
+            sliderRow(
+                title: "拾音增益",
+                icon: "waveform.badge.plus",
+                valueText: String(format: "%+.1f dB", cfg.micGainDb),
+                value: Binding(
+                    get: { cfg.micGainDb },
+                    set: { v in
+                        var next = cfg
+                        next.micGainDb = min(18.0, max(-6.0, v))
+                        store.actionDelegate?.handleUpdateAudioConfig(next)
+                    }
+                ),
+                range: -6...18,
+                step: 0.5
+            )
+
+            // 柔和 VAD 背景静音门 + 双麦阵列拾音模式
+            HStack(spacing: 10) {
+                Toggle("柔和静音门 (VAD)", isOn: Binding(
+                    get: { cfg.micVadGate },
+                    set: { v in
+                        var next = cfg
+                        next.micVadGate = v
+                        store.actionDelegate?.handleUpdateAudioConfig(next)
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .font(.system(size: 10.5))
+                .help("停顿 120 ms 后平滑衰减残余底噪至 -18 dB，开口瞬间放行不切字头")
+
+                Spacer()
+
+                Text("内置防爆音软限幅")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("双麦阵列拾音模式")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Picker("双麦模式", selection: Binding(
+                    get: { cfg.micMixMode },
+                    set: { mode in
+                        var next = cfg
+                        next.micMixMode = mode
+                        store.actionDelegate?.handleUpdateAudioConfig(next)
+                    }
+                )) {
+                    ForEach(MicMixMode.allCases) { m in
+                        Text(m.shortLabel).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+            }
+        }
+        .padding(11)
+        .background(cardFill)
+        .overlay(cardBorder)
+    }
+
+    private var micStatusFooterCard: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(cfg.micMute ? Color.red : (micSt.active ? Color.green : Color.secondary.opacity(0.6)))
+                .frame(width: 7, height: 7)
+            if cfg.micMute {
+                Text("全局麦克风已硬静音 · 零信号输出")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.red)
+            } else if micSt.active {
+                Text(String(format: "降噪运行中 · 抑制 %.1f dB · 人声 %.0f%%", micSt.nrDb, micSt.vad * 100.0))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.primary)
+            } else {
+                Text("RNNoise 待机 · 0% CPU · 70ms 延迟")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(cfg.micMixMode.shortLabel)
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)

@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import IOKit
 
@@ -17,6 +18,7 @@ final class SystemBridge {
     var gpuNeedsRestore: Bool { batteryGPU.needsRestore }
 
     // 演示模式虚拟状态（仅在 isDemoMode == true 时使用）
+    private var demoMicUseNoiseReduced: Bool = true
     private var demoTick: Int = 0
     private var demoPldStamp: UInt64 = 41_450_000_000
     private var demoBatteryLimitStop: Int = 85
@@ -417,11 +419,133 @@ final class SystemBridge {
         return okGov && okKhz
     }
 
-    // MARK: - 仿 SoundSource 四扬声器音频 DSP 遥测
+    // MARK: - 仿 SoundSource 四扬声器音频 DSP 与 AI 降噪麦遥测
+
+    private static let micNsDeviceUID  = "X1EAudioMicNS-YogaSlim7x"
+    private static let micRawDeviceUID = "X1EAudioDevice-YogaSlim7x"
+
+    private func coreAudioStringProperty(objectID: AudioObjectID, selector: AudioObjectPropertySelector) -> String? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var cfStr: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let status = AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, &cfStr)
+        guard status == noErr, let str = cfStr?.takeRetainedValue() as String? else { return nil }
+        return str
+    }
+
+    private func coreAudioDeviceHasInput(_ deviceID: AudioObjectID) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &addr, 0, nil, &size) == noErr else { return false }
+        return size > 0
+    }
+
+    private func coreAudioInputDevices() -> [(id: AudioObjectID, uid: String, name: String)] {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr,
+              size > 0 else { return [] }
+        let count = Int(size) / MemoryLayout<AudioObjectID>.size
+        var ids = Array(repeating: AudioObjectID(0), count: count)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else {
+            return []
+        }
+        var result: [(AudioObjectID, String, String)] = []
+        for id in ids where coreAudioDeviceHasInput(id) {
+            let uid = coreAudioStringProperty(objectID: id, selector: kAudioDevicePropertyDeviceUID) ?? ""
+            let name = coreAudioStringProperty(objectID: id, selector: kAudioObjectPropertyName) ?? "未知输入设备"
+            result.append((id, uid, name))
+        }
+        return result
+    }
+
+    func readMicInputDeviceState() -> MicInputDeviceState {
+        if isDemoMode {
+            return MicInputDeviceState(
+                defaultDeviceName: demoMicUseNoiseReduced ? "Yoga Slim 7x Mic (Noise Reduced)" : "Yoga Slim 7x Audio",
+                defaultDeviceUID: demoMicUseNoiseReduced ? Self.micNsDeviceUID : Self.micRawDeviceUID,
+                hasNoiseReducedDevice: true,
+                hasRawDevice: true,
+                isNoiseReducedSelected: demoMicUseNoiseReduced,
+                isRawSelected: !demoMicUseNoiseReduced
+            )
+        }
+        var state = MicInputDeviceState()
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var defaultID = AudioObjectID(0)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &defaultID) == noErr,
+           defaultID != 0 {
+            state.defaultDeviceUID = coreAudioStringProperty(objectID: defaultID, selector: kAudioDevicePropertyDeviceUID) ?? ""
+            state.defaultDeviceName = coreAudioStringProperty(objectID: defaultID, selector: kAudioObjectPropertyName) ?? "未知输入设备"
+        }
+        let inputs = coreAudioInputDevices()
+        for dev in inputs {
+            let isNs = (dev.uid == Self.micNsDeviceUID) || dev.name.contains("Noise Reduced")
+            let isRaw = (dev.uid == Self.micRawDeviceUID) || (dev.name == "Yoga Slim 7x Audio")
+            if isNs {
+                state.hasNoiseReducedDevice = true
+                if dev.id == defaultID { state.isNoiseReducedSelected = true }
+            } else if isRaw {
+                state.hasRawDevice = true
+                if dev.id == defaultID { state.isRawSelected = true }
+            }
+        }
+        return state
+    }
+
+    /// 原生 CoreAudio 一键切换系统默认输入设备（AI 降噪麦 <-> 原始双麦）
+    @discardableResult
+    func setDefaultInputDevice(useNoiseReduced: Bool) -> Bool {
+        if isDemoMode {
+            demoMicUseNoiseReduced = useNoiseReduced
+            return true
+        }
+        let inputs = coreAudioInputDevices()
+        let target = inputs.first { dev in
+            if useNoiseReduced {
+                return dev.uid == Self.micNsDeviceUID || dev.name.contains("Noise Reduced")
+            } else {
+                return dev.uid == Self.micRawDeviceUID || dev.name == "Yoga Slim 7x Audio"
+            }
+        }
+        guard var targetID = target?.id else { return false }
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectSetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &addr,
+            0,
+            nil,
+            UInt32(MemoryLayout<AudioObjectID>.size),
+            &targetID
+        )
+        return status == noErr
+    }
 
     func readAudioDspTelemetry(preserveConfig: AudioStudioConfig? = nil) -> AudioDspTelemetry {
         var tel = AudioDspTelemetry()
         tel.customPresets = AudioConfigStore.shared.loadCustomPresets()
+        tel.micDevice = readMicInputDeviceState()
         if isDemoMode {
             tel.isAvailable = true
             tel.config = preserveConfig ?? AudioDspPreset.macbook.defaultConfig
@@ -434,11 +558,13 @@ final class SystemBridge {
                 tweeterPaDb: 0.0,
                 rawStatus: "demo out4ch=1 pa_w=0x0c(+3.0dB) pa_t=0x0e(+0.0dB)"
             )
+            tel.micStatus = MicRuntimeStatus(active: true, vad: 0.78, nrDb: 28.4, blocks: 1240, mixMode: tel.config.micMixMode)
             return tel
         }
 
         let hw = AudioHardwareStatus.parse(rawStatus: readSysctlString("debug.x1e_audio_status") ?? "")
         tel.hardware = hw
+        tel.micStatus = AudioConfigStore.shared.loadMicStatus()
         if let keep = preserveConfig {
             tel.config = keep
             tel.activeConfigPath = AudioConfigStore.userConfigPath
@@ -496,9 +622,10 @@ final class SystemBridge {
 
         let audioHw = AudioHardwareStatus.parse(rawStatus: isDemoMode ? "demo out4ch=1 pa_w=0x0c(+3.0dB) pa_t=0x0e(+0.0dB)" : (readSysctlString("debug.x1e_audio_status") ?? ""))
         let audioCfg = AudioConfigStore.shared.loadConfig().config
+        let micDev = readMicInputDeviceState()
 
         return """
-        === X1EControlBar v1.6.0 诊断快照 (\(ts)) ===
+        === X1EControlBar v1.7.0 诊断快照 (\(ts)) ===
         [策略与功耗概览]
         当前策略: \(strategy.shortTitle) (\(policyNote))
         功率来源: \(power.source.rawValue)\(power.pldHeld ? "（短保持帧）" : "")\(power.batteryClamped ? "（已按整机功耗自校验）" : "")
@@ -526,9 +653,10 @@ final class SystemBridge {
         调校参数: gov=\(t.cpufreqGov) khz=\(t.cpufreqKhz) input_boost=\(t.inputBoost) ddr_bw_floor=\(t.ddrBwFloor) thermal_limit_c=\(t.thermalLimitC)
         GPU 参数: slumber=\(t.gpuSlumberMode) opp_lock=\(t.gpuOppLock) anim_opp=\(t.gpuAnimOpp) compute_boost=\(t.gpuComputeBoost) swap_opp=\(t.gpuDcvsSwapOpp) dcvs_target=\(t.gpuDcvsTarget)
 
-        [仿 SoundSource 四扬声器音频 DSP]
+        [仿 SoundSource 四扬声器音频 DSP & AI 降噪麦]
         当前预设: \(audioCfg.activePreset.title) (\(audioCfg.preset)) | Bypass=\(audioCfg.bypass) | 映射=\(audioCfg.channelMap) | solo=\(audioCfg.soloChannel)
         声学参数: 分频=\(Int(audioCfg.crossoverHz))Hz 高通=\(Int(audioCfg.wooferHpfHz))Hz 低音=\(String(format: "%+.1fdB", audioCfg.wooferGainDb)) 高音=\(String(format: "%+.1fdB", audioCfg.tweeterGainDb)) 声场=\(String(format: "%.2f", audioCfg.stereoWidth)) 虚拟低音=\(String(format: "%.2f", audioCfg.bassHarmMix))
+        麦克风降噪: 默认输入=\(micDev.defaultDeviceName) | RNNoise=\(audioCfg.micNsEnable) (\(Int((audioCfg.micNsStrength * 100).rounded()))%) | 增益=\(String(format: "%+.1fdB", audioCfg.micGainDb)) | VAD门限=\(audioCfg.micVadGate) | 全局静音=\(audioCfg.micMute) | 双麦=\(audioCfg.micMixMode.rawValue)
         硬件状态: out4ch=\(audioHw.out4ch) WSA8845=\(audioHw.activeAmps)/4 \(audioHw.paSummaryText)
         内核原文: \(audioHw.rawStatus.isEmpty ? "-" : audioHw.rawStatus)
         """

@@ -503,7 +503,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         let sysPart = cpuPower.displayPld.map { String(format: "SYS %.1fW · ", $0.systemW) } ?? ""
         let header = NSMenuItem(
             title: String(
-                format: "Yoga Slim 7x v1.6 · %@CPU %.1fW · %d%% · %d RPM",
+                format: "Yoga Slim 7x v1.7 · %@CPU %.1fW · %d%% · %d RPM",
                 sysPart, cpuPower.totalWatts, battery.percent, max(0, thermal.ecFanRpm)
             ),
             action: nil,
@@ -530,6 +530,39 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         let audioRoot = NSMenuItem(title: audioMenuTitle, action: nil, keyEquivalent: "")
         audioRoot.submenu = audioSub
         contextMenu.addItem(audioRoot)
+
+        // AI 降噪麦克风右键快捷子菜单（一键切默认麦 + 全局闭麦 + 三档强度快选）
+        let micSub = NSMenu()
+        let muteTitle = audio.config.micMute ? "🔊 解除全局闭麦" : "🔇 一键全局闭麦 (Mute)"
+        micSub.addItem(makeContextItem(title: muteTitle, action: #selector(ctxToggleMicMute)))
+        micSub.addItem(.separator())
+        let nsDevItem = makeContextItem(title: "AI 降噪麦（RNNoise 推荐）", action: #selector(ctxSelectMicNoiseReduced))
+        nsDevItem.state = audio.micDevice.isNoiseReducedSelected ? .on : .off
+        nsDevItem.isEnabled = audio.micDevice.hasNoiseReducedDevice
+        micSub.addItem(nsDevItem)
+        let rawDevItem = makeContextItem(title: "原始双麦（Yoga Slim 7x Audio）", action: #selector(ctxSelectMicRaw))
+        rawDevItem.state = audio.micDevice.isRawSelected ? .on : .off
+        rawDevItem.isEnabled = audio.micDevice.hasRawDevice
+        micSub.addItem(rawDevItem)
+        micSub.addItem(.separator())
+        for (idx, mp) in MicNoisePreset.allCases.enumerated() {
+            let item = makeContextItem(title: "强度：\(mp.title) (\(mp.subtitle))", action: #selector(ctxSelectMicPreset(_:)), tag: idx)
+            item.state = (audio.config.micNsEnable && abs(audio.config.micNsStrength - mp.strength) < 0.03) ? .on : .off
+            micSub.addItem(item)
+        }
+        let micStateText: String
+        if audio.config.micMute {
+            micStateText = "已闭麦"
+        } else if audio.micDevice.isNoiseReducedSelected {
+            micStateText = audio.config.micNsEnable ? "AI 降噪 \(Int((audio.config.micNsStrength * 100).rounded()))%" : "降噪麦(直通)"
+        } else if audio.micDevice.isRawSelected {
+            micStateText = "原始双麦"
+        } else {
+            micStateText = audio.micDevice.defaultDeviceName
+        }
+        let micRoot = NSMenuItem(title: "🎙 麦克风：\(micStateText)", action: nil, keyEquivalent: "")
+        micRoot.submenu = micSub
+        contextMenu.addItem(micRoot)
 
         let coolTitle = ecBoostOverlay == .manualQuickCool ? "⏹ 停止一键速冷" : "❄️ 一键速冷至静音停转"
         let coolItem = makeContextItem(title: coolTitle, action: #selector(ctxToggleQuickCool))
@@ -588,6 +621,15 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         let all = AudioDspPreset.allCases
         guard sender.tag >= 0 && sender.tag < all.count else { return }
         handleSelectAudioPreset(all[sender.tag])
+    }
+
+    @objc private func ctxToggleMicMute() { handleToggleMicMute() }
+    @objc private func ctxSelectMicNoiseReduced() { handleSelectDefaultMic(useNoiseReduced: true) }
+    @objc private func ctxSelectMicRaw() { handleSelectDefaultMic(useNoiseReduced: false) }
+    @objc private func ctxSelectMicPreset(_ sender: NSMenuItem) {
+        let all = MicNoisePreset.allCases
+        guard sender.tag >= 0 && sender.tag < all.count else { return }
+        handleSelectMicPreset(all[sender.tag])
     }
 
     // MARK: - 1 秒节拍遥测采集、策略推进与曲线记录
@@ -1250,9 +1292,10 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
     func handleSelectAudioPreset(_ preset: AudioDspPreset) {
         var next = preset.defaultConfig
-        // 严格保留已实听标定的物理通道映射 [1,0,3,2]，并自动退出单通道定位
+        // 严格保留已实听标定的物理通道映射 [1,0,3,2] 与麦克风降噪设置，并自动退出单通道定位
         next.channelMap = audio.config.channelMap
         next.soloChannel = -1
+        next.preserveMicSettings(from: audio.config)
         persistAudioConfig(next, debounce: false)
     }
 
@@ -1288,6 +1331,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         var next = preset.config
         next.channelMap = audio.config.channelMap
         next.soloChannel = -1
+        next.preserveMicSettings(from: audio.config)
         persistAudioConfig(next, debounce: false)
     }
 
@@ -1296,6 +1340,37 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         AudioConfigStore.shared.saveCustomPresets(list)
         audio.customPresets = list
         store.audio.customPresets = list
+    }
+
+    // MARK: - AI 降噪麦克风控制（CoreAudio 切默认麦 + 0.15s 免密码热调）
+
+    func handleSelectDefaultMic(useNoiseReduced: Bool) {
+        let ok = bridge.setDefaultInputDevice(useNoiseReduced: useNoiseReduced)
+        if !ok {
+            lastErrorMessage = useNoiseReduced
+                ? "未找到 AI 降噪麦（Yoga Slim 7x Mic），请确认已安装 X1EAudio.driver v2.2+"
+                : "切换原始双麦失败"
+            store.lastErrorMessage = lastErrorMessage
+        } else {
+            lastErrorMessage = nil
+            store.lastErrorMessage = nil
+        }
+        audio.micDevice = bridge.readMicInputDeviceState()
+        store.audio.micDevice = audio.micDevice
+    }
+
+    func handleToggleMicMute() {
+        var next = audio.config
+        next.micMute.toggle()
+        persistAudioConfig(next, debounce: false)
+    }
+
+    func handleSelectMicPreset(_ preset: MicNoisePreset) {
+        var next = audio.config
+        next.micNsEnable = true
+        next.micNsStrength = preset.strength
+        next.micVadGate = preset.vadGate
+        persistAudioConfig(next, debounce: false)
     }
 
     private func yieldControlToManual() {

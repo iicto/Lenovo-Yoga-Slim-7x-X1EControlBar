@@ -1,24 +1,29 @@
-# X1EControlBar v1.6.0
+# X1EControlBar v1.7.0
 
-**Lenovo Yoga Slim 7x (14Q8X9 / `83ED` · Snapdragon `X1E-78-100`) 原生 macOS 菜单栏电池、散热、PLD 硬件分路功耗、实时曲线与四扬声器音效工坊控制台**
+**Lenovo Yoga Slim 7x (14Q8X9 / `83ED` · Snapdragon `X1E-78-100`) 原生 macOS 菜单栏电池、散热、PLD 硬件分路功耗、四扬声器音效工坊与 AI 降噪麦克风控制台**
 
-基于纯 Swift 5 + SwiftUI + AppKit + IOKit + ServiceManagement 构建，零第三方依赖、极低常驻开销。v1.6.0 在 v1.5.0（融合 [Kanepan/X1EControlBar](https://github.com/Kanepan/X1EControlBar) PLD 实测、离电 GPU 节能、PSCI/DDR 诊断、30 列 CSV 录制、深空暗黑圆角悬浮窗与 `EC63-quiet55` 温控）基础上，新增 **仿 SoundSource 原生「音效工坊」**，直连 4 颗 WSA8845 四扬声器 DSP V2.1 引擎（配套 [iicto/X1EAudio-MicNS](https://github.com/iicto/X1EAudio-MicNS)），实现 **0.15 秒免密码热切换**。
+基于纯 Swift 5 + SwiftUI + AppKit + CoreAudio + IOKit + ServiceManagement 构建，零第三方依赖、极低常驻开销。v1.7.0 在融合电源散热与仿 SoundSource 四扬声器音效工坊基础上，完整整合 **AI 降噪麦克风（RNNoise）可视化控制**（配套 [iicto/X1EAudio-MicNS v2.2.0](https://github.com/iicto/X1EAudio-MicNS)），实现一键切换默认输入麦、全局硬闭麦与 0.15 秒免密热调降噪强度及拾音增益。
 
 <p align="center">
-  <img src="docs/preview-v1.6.0-system.png" alt="X1EControlBar v1.6.0 电源与散热深空暗黑悬浮窗、PLD 实测与实时功率曲线" width="380" valign="top" />
-  &nbsp;&nbsp;
-  <img src="docs/preview-v1.6.0-audio.png" alt="X1EControlBar v1.6.0 仿 SoundSource 四扬声器音效工坊、13 套预设与 10 段图形 EQ" width="380" valign="top" />
+  <img src="docs/preview-v1.7.0-system.png" alt="X1EControlBar v1.7.0 电源与散热深空暗黑悬浮窗、PLD 实测与音麦双态快捷条" width="275" valign="top" />
+  &nbsp;
+  <img src="docs/preview-v1.7.0-audio.png" alt="X1EControlBar v1.7.0 仿 SoundSource 四扬声器音效工坊（13 套预设与 10 段 EQ）" width="275" valign="top" />
+  &nbsp;
+  <img src="docs/preview-v1.7.0-mic.png" alt="X1EControlBar v1.7.0 AI 降噪麦克风控制台（一键切麦、全局闭麦、降噪强度与增益热调）" width="275" valign="top" />
 </p>
 
 ---
 
-## 核心特性（v1.6.0 · 新增仿 SoundSource 音效工坊）
+## 核心特性（v1.7.0 · 新增 AI 降噪麦克风控制台）
 
-### 0. 仿 SoundSource 四扬声器「音效工坊」（v1.6.0 新增）
-- **同窗分段切换，不额外占菜单栏图标**：顶栏一键切换 `电源与散热 | 音效工坊`，电源页顶部常驻 1 行极简音效状态快捷条，右键菜单新增「🎛 音效」子菜单支持一键盲切与 Bypass；
-- **13 套精心声学校准预设 + 自定义预设管理**：内置 `MacBook 旗舰 / 影院杜比 / 音乐高保真 / 清晰人声 / 超重低音 / 深夜护耳 / 播客电台 / 原声吉他 / 电子舞曲 / 游戏定位 / 会议通话 / 舒缓古典 / 室内扩音` 13 套预设与原始直通开关，支持自定义保存/删除预设；
-- **四维精调滑块 + 10 段 ISO 图形均衡器**：实时调节 `魔力增响 / 低音厚度 / 高音柔化 / 空间声场` 及 `31 Hz – 16 kHz` 10 段垂直推子，60 ms 防抖免密码原子写入 `/Users/Shared/X1EAudio/dsp.json`，驱动侧 0.15 秒平滑交叉淡变生效；
-- **硬件功放状态遥测**：底部直读内核 `debug.x1e_audio_status`，实时展示 `out4ch` 四通道激活态、4 颗 WSA8845 功放健康数及高低音硬件模拟推力（兼容新版 `pa_w/pa_t` 与旧版 `pa` 格式），同步写入「复制诊断快照」。
+### 0. 仿 SoundSource「音效工坊」：四扬声器 DSP + AI 降噪麦克风（v1.7.0 升级）
+- **同窗二级切换，不额外占菜单栏图标**：顶栏切换 `电源与散热 | 音效工坊`，音效工坊内部极简切换 `🔊 四扬声器 | 🎙 AI 降噪麦`；电源页顶部双态快捷条一眼看清当前扬声器预设与麦克风降噪/闭麦状态；右键新增「🎛 音效」与「🎙 麦克风」双快捷子菜单；
+- **AI 降噪麦克风全链路热控（v1.7.0 新增）**：
+  - **一键切换默认麦克风**：调用原生 CoreAudio API 毫秒级切换 `AI 降噪麦 (RNNoise)` ↔ `原始双麦`；
+  - **一键全局硬闭麦（Mute）**：HAL 底层同时切断降噪麦与原始双麦输出，开会防漏音；
+  - **降噪强度与拾音增益 0.15 秒热调**：三档场景快选（`轻度自然 60% / 均衡会议 85% / 强力净噪 100%`）、`0–100%` 干湿比滑块、`-6 ~ +18 dB` 前置拾音增益（内置防爆音软限幅）、柔和 VAD 背景静音门与 `双麦平均 / 左麦 / 右麦 / 差分` 阵列模式热切；
+  - **零耗电运行态反馈**：录音活跃时实时展示降噪抑制 dB 与人声 VAD 概率，待机 0% CPU、零磁盘唤醒；
+- **四扬声器 13 套声学校准预设 + 10 段 ISO 图形 EQ**：内置 MacBook 暖厚 / 杜比影院 / 魔力增响 / Hi-Fi 原声等 13 套预设 + 自定义预设保存/删除、四维滑块与 WSA8845 高低音硬件 PA 推力遥测。
 
 ### 1. 统一四策略引擎 + 核心控制全模式解耦
 - **原生节能（推荐）**：保留内核原生动态调频（`gov=3`，Yoga 闲时可降至 `710.4 MHz`），离电时自动事务级降低 GPU 加速下限（`anim_opp=0 / swap_opp=3 / target=75`），插电、切换、休眠或退出时无损精准还原，并自动跳过已被外部工具修改的键；
@@ -50,7 +55,7 @@
 ## 快速安装
 
 ### 方式一：直接下载 Release 预编译 ARM64 安装包（推荐）
-前往本仓库 [Releases](https://github.com/iicto/X1EControlBar/releases) 下载 `X1EControlBar-v1.6.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
+前往本仓库 [Releases](https://github.com/iicto/X1EControlBar/releases) 下载 `X1EControlBar-v1.7.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
 
 ### 方式二：在 Yoga Slim 7x 本机原生编译
 ```bash

@@ -1,5 +1,92 @@
 import Foundation
 
+/// 音效工坊内部二级导航（四扬声器 | AI 降噪麦）
+enum AudioStudioSubTab: String, CaseIterable, Identifiable {
+    case speaker = "🔊 四扬声器"
+    case mic     = "🎙 AI 降噪麦"
+    var id: String { rawValue }
+}
+
+/// 双麦阵列下混拾音模式（对应 HAL X1eMicMixMode）
+enum MicMixMode: String, CaseIterable, Identifiable, Codable {
+    case avg  = "avg"
+    case ch0  = "ch0"
+    case ch1  = "ch1"
+    case diff = "diff"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .avg:  return "双麦平均"
+        case .ch0:  return "仅左麦"
+        case .ch1:  return "仅右麦"
+        case .diff: return "差分反相"
+        }
+    }
+
+    static func fromAny(_ raw: Any?) -> MicMixMode {
+        if let s = raw as? String {
+            switch s.lowercased() {
+            case "ch0", "left":  return .ch0
+            case "ch1", "right": return .ch1
+            case "diff":         return .diff
+            default:             return .avg
+            }
+        }
+        if let n = raw as? NSNumber {
+            switch n.intValue {
+            case 1: return .ch0
+            case 2: return .ch1
+            case 3: return .diff
+            default: return .avg
+            }
+        }
+        return .avg
+    }
+}
+
+/// 三档常用 AI 降噪麦场景预设
+enum MicNoisePreset: String, CaseIterable, Identifiable {
+    case light    = "light"
+    case balanced = "balanced"
+    case strong   = "strong"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .light:    return "轻度自然"
+        case .balanced: return "均衡会议"
+        case .strong:   return "强力净噪"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .light:    return "60%"
+        case .balanced: return "85%"
+        case .strong:   return "100%"
+        }
+    }
+
+    var strength: Double {
+        switch self {
+        case .light:    return 0.60
+        case .balanced: return 0.85
+        case .strong:   return 1.00
+        }
+    }
+
+    var vadGate: Bool {
+        switch self {
+        case .light:    return false
+        case .balanced: return false
+        case .strong:   return true
+        }
+    }
+}
+
 /// 仿 SoundSource 音效预设分类
 enum AudioPresetCategory: String, CaseIterable, Identifiable {
     case all = "全部"
@@ -198,6 +285,24 @@ struct AudioStudioConfig: Equatable, Codable {
     var tweeterGainDb: Double = -3.5
     var geqDb: [Double] = [2.0, 2.5, 1.8, 0.4, -0.6, 0.2, 0.6, 0.2, -0.8, -1.2]
 
+    // V2.2 AI 降噪麦克风热调参数（写入同一份 dsp.json，向后兼容旧版驱动）
+    var micNsEnable: Bool = true
+    var micNsStrength: Double = 1.0
+    var micGainDb: Double = 0.0
+    var micVadGate: Bool = false
+    var micMute: Bool = false
+    var micMixMode: MicMixMode = .avg
+
+    /// 切换扬声器预设时完整保留当前麦克风降噪与静音设置，做到扬声器与麦克风彻底解耦
+    mutating func preserveMicSettings(from other: AudioStudioConfig) {
+        micNsEnable = other.micNsEnable
+        micNsStrength = other.micNsStrength
+        micGainDb = other.micGainDb
+        micVadGate = other.micVadGate
+        micMute = other.micMute
+        micMixMode = other.micMixMode
+    }
+
     var activePreset: AudioDspPreset {
         AudioDspPreset.fromRawName(preset) ?? .macbook
     }
@@ -255,6 +360,16 @@ struct AudioStudioConfig: Equatable, Codable {
             }
             cfg.geqDb = bands
         }
+        // 解析 V2.2 麦克风热调字段（缺失时安全保留默认值，向后兼容旧版 JSON）
+        if let b = obj["mic_ns_enable"] as? Bool { cfg.micNsEnable = b }
+        else if let bi = obj["mic_ns_enable"] as? Int { cfg.micNsEnable = (bi != 0) }
+        if let v = (obj["mic_ns_strength"] as? NSNumber)?.doubleValue { cfg.micNsStrength = min(1.0, max(0.0, v)) }
+        if let v = (obj["mic_gain_db"] as? NSNumber)?.doubleValue { cfg.micGainDb = min(18.0, max(-6.0, v)) }
+        if let b = obj["mic_vad_gate"] as? Bool { cfg.micVadGate = b }
+        else if let bi = obj["mic_vad_gate"] as? Int { cfg.micVadGate = (bi != 0) }
+        if let b = obj["mic_mute"] as? Bool { cfg.micMute = b }
+        else if let bi = obj["mic_mute"] as? Int { cfg.micMute = (bi != 0) }
+        if let rawMix = obj["mic_mix_mode"] { cfg.micMixMode = MicMixMode.fromAny(rawMix) }
         return cfg
     }
 
@@ -276,7 +391,13 @@ struct AudioStudioConfig: Equatable, Codable {
             "crossover_hz": r1(crossoverHz),
             "woofer_gain_db": r1(wooferGainDb),
             "tweeter_gain_db": r1(tweeterGainDb),
-            "geq_db": geqDb.map { r1($0) }
+            "geq_db": geqDb.map { r1($0) },
+            "mic_ns_enable": micNsEnable,
+            "mic_ns_strength": r2(micNsStrength),
+            "mic_gain_db": r1(micGainDb),
+            "mic_vad_gate": micVadGate,
+            "mic_mute": micMute,
+            "mic_mix_mode": micMixMode.rawValue
         ]
         return try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys])
     }
@@ -351,11 +472,45 @@ struct AudioHardwareStatus: Equatable {
     }
 }
 
-/// 音频 DSP 整体遥测快照
+/// AI 降噪麦后台运行态快照（读取 `/Users/Shared/X1EAudio/mic_status.json`）
+struct MicRuntimeStatus: Equatable {
+    var active: Bool = false
+    var vad: Double = 0.0
+    var nrDb: Double = 0.0
+    var blocks: UInt64 = 0
+    var mixMode: MicMixMode = .avg
+
+    static func parse(from data: Data) -> MicRuntimeStatus? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        var s = MicRuntimeStatus()
+        if let b = obj["active"] as? Bool { s.active = b }
+        if let v = (obj["vad"] as? NSNumber)?.doubleValue { s.vad = min(1.0, max(0.0, v)) }
+        if let v = (obj["nr_db"] as? NSNumber)?.doubleValue { s.nrDb = min(60.0, max(0.0, v)) }
+        if let v = (obj["blocks"] as? NSNumber)?.uint64Value { s.blocks = v }
+        if let m = obj["mix"] { s.mixMode = MicMixMode.fromAny(m) }
+        return s
+    }
+}
+
+/// macOS CoreAudio 默认麦克风设备探测与选中状态
+struct MicInputDeviceState: Equatable {
+    var defaultDeviceName: String = "未知输入设备"
+    var defaultDeviceUID: String = ""
+    var hasNoiseReducedDevice: Bool = false
+    var hasRawDevice: Bool = false
+    var isNoiseReducedSelected: Bool = false
+    var isRawSelected: Bool = false
+}
+
+/// 音频 DSP 与 AI 降噪麦整体遥测快照
 struct AudioDspTelemetry: Equatable {
     var isAvailable: Bool = false
     var config: AudioStudioConfig = AudioDspPreset.macbook.defaultConfig
     var hardware: AudioHardwareStatus = AudioHardwareStatus()
+    var micStatus: MicRuntimeStatus = MicRuntimeStatus()
+    var micDevice: MicInputDeviceState = MicInputDeviceState()
     var customPresets: [CustomAudioPreset] = []
     var activeConfigPath: String = AudioConfigStore.userConfigPath
 }
@@ -365,6 +520,7 @@ final class AudioConfigStore {
     static let shared = AudioConfigStore()
     static let userDirPath = "/Users/Shared/X1EAudio"
     static let userConfigPath = "/Users/Shared/X1EAudio/dsp.json"
+    static let micStatusPath = "/Users/Shared/X1EAudio/mic_status.json"
     static let systemConfigPath = "/Library/Preferences/com.x1e.audio.dsp.json"
 
     private let fm = FileManager.default
@@ -381,6 +537,14 @@ final class AudioConfigStore {
             }
         }
         return (AudioDspPreset.macbook.defaultConfig, Self.userConfigPath, false)
+    }
+
+    func loadMicStatus() -> MicRuntimeStatus {
+        guard let data = fm.contents(atPath: Self.micStatusPath),
+              let st = MicRuntimeStatus.parse(from: data) else {
+            return MicRuntimeStatus()
+        }
+        return st
     }
 
     /// 免密码原子写入共享配置路径（HAL 驱动每 150 ms 无锁热加载）

@@ -58,6 +58,37 @@ enum VerifyAudio {
         let s2 = AudioHardwareStatus.parse(rawStatus: v2Raw)
         expect(s2.wooferPaDb == 3.0 && s2.tweeterPaDb == 0.0, "V2 分控 pa_w/pa_t 应解析为低+3.0/高0.0 dB")
 
-        print("✅ [PASS] verify_audio: 13 套预设、10 段 EQ 往返钳位与 WSA8845 反相 dB 解析全部通过")
+        // 5. 验证 V2.2 AI 降噪麦字段往返、向后兼容、越界钳位与运行态解析
+        var micCfg = AudioDspPreset.macbook.defaultConfig
+        micCfg.micNsEnable = true
+        micCfg.micNsStrength = 0.85
+        micCfg.micGainDb = 6.5
+        micCfg.micVadGate = true
+        micCfg.micMute = true
+        micCfg.micMixMode = .diff
+        let micData = micCfg.toDriverJsonData()!
+        let micDecoded = AudioStudioConfig.parse(from: micData)!
+        expect(micDecoded.micNsEnable == true, "mic_ns_enable 往返应一致")
+        expect(abs(micDecoded.micNsStrength - 0.85) < 0.01, "mic_ns_strength 往返应一致")
+        expect(abs(micDecoded.micGainDb - 6.5) < 0.05, "mic_gain_db 往返应一致")
+        expect(micDecoded.micVadGate == true && micDecoded.micMute == true, "mic_vad_gate 与 mic_mute 往返应一致")
+        expect(micDecoded.micMixMode == .diff, "mic_mix_mode 往返应一致")
+
+        // 切换扬声器预设保留麦克风配置
+        var switched = AudioDspPreset.cinema.defaultConfig
+        switched.preserveMicSettings(from: micDecoded)
+        expect(switched.activePreset == .cinema && switched.micMute == true && switched.micMixMode == .diff, "切扬声器预设应完整保留麦克风设置")
+
+        // 越界钳位与旧版 JSON 缺省兼容
+        let wildMic = #"{"preset":"music","mic_ns_strength":3.5,"mic_gain_db":99,"mic_mix_mode":"ch1"}"#.data(using: .utf8)!
+        let micClamped = AudioStudioConfig.parse(from: wildMic)!
+        expect(micClamped.micNsStrength == 1.0 && micClamped.micGainDb == 18.0 && micClamped.micMixMode == .ch1, "麦克风参数必须安全钳位")
+        expect(clamped.micNsEnable == true && clamped.micNsStrength == 1.0 && clamped.micGainDb == 0.0 && clamped.micMute == false, "旧版 JSON 缺失 mic_* 时必须回落安全默认值")
+
+        let stJson = #"{"active":true,"vad":0.82,"nr_db":29.6,"blocks":500,"mix":"ch0"}"#.data(using: .utf8)!
+        let micSt = MicRuntimeStatus.parse(from: stJson)!
+        expect(micSt.active && abs(micSt.vad - 0.82) < 0.01 && abs(micSt.nrDb - 29.6) < 0.1 && micSt.mixMode == .ch0, "MicRuntimeStatus 解析应准确")
+
+        print("✅ [PASS] verify_audio: 13 套预设、10 段 EQ、AI 降噪麦往返钳位与 WSA8845 解析全部通过")
     }
 }
