@@ -1,4 +1,4 @@
-# X1EControlBar v1.7.0
+# Lenovo Yoga Slim 7x · X1EControlBar v1.7.0
 
 **Lenovo Yoga Slim 7x (14Q8X9 / `83ED` · Snapdragon `X1E-78-100`) 原生 macOS 菜单栏电池、散热、PLD 硬件分路功耗、四扬声器音效工坊与 AI 降噪麦克风控制台**
 
@@ -55,12 +55,12 @@
 ## 快速安装
 
 ### 方式一：直接下载 Release 预编译 ARM64 安装包（推荐）
-前往本仓库 [Releases](https://github.com/iicto/X1EControlBar/releases) 下载 `X1EControlBar-v1.7.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
+前往本仓库 [Releases](https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar/releases) 下载 `X1EControlBar-v1.7.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
 
 ### 方式二：在 Yoga Slim 7x 本机原生编译
 ```bash
-git clone https://github.com/iicto/X1EControlBar.git
-cd X1EControlBar
+git clone https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar.git
+cd Lenovo-Yoga-Slim-7x-X1EControlBar
 bash build.sh
 
 # 停止旧版并安装到 /Applications
