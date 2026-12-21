@@ -5,7 +5,9 @@
 基于纯 Swift 5 + SwiftUI + AppKit + IOKit + ServiceManagement 构建，零第三方依赖、极低常驻开销。v1.6.0 在 v1.5.0（融合 [Kanepan/X1EControlBar](https://github.com/Kanepan/X1EControlBar) PLD 实测、离电 GPU 节能、PSCI/DDR 诊断、30 列 CSV 录制、深空暗黑圆角悬浮窗与 `EC63-quiet55` 温控）基础上，新增 **仿 SoundSource 原生「音效工坊」**，直连 4 颗 WSA8845 四扬声器 DSP V2.1 引擎（配套 [iicto/X1EAudio-MicNS](https://github.com/iicto/X1EAudio-MicNS)），实现 **0.15 秒免密码热切换**。
 
 <p align="center">
-  <img src="docs/preview-v1.5.0.png" alt="X1EControlBar v1.5.0 现代化仪表盘、PLD 实测与实时功率曲线" width="420" />
+  <img src="docs/preview-v1.6.0-system.png" alt="X1EControlBar v1.6.0 电源与散热深空暗黑悬浮窗、PLD 实测与实时功率曲线" width="380" valign="top" />
+  &nbsp;&nbsp;
+  <img src="docs/preview-v1.6.0-audio.png" alt="X1EControlBar v1.6.0 仿 SoundSource 四扬声器音效工坊、13 套预设与 10 段图形 EQ" width="380" valign="top" />
 </p>
 
 ---
