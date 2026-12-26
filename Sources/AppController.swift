@@ -15,11 +15,24 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         static let strategy = "controlStrategy"
         static let legacyYogaMode = "yogaMode"
         static let displayStyle = "displayStyle"
+        static let showNetSpeedInMenuBar = "showNetSpeedInMenuBar"
         static let autoRestoreOnLaunch = "autoRestoreOnLaunch"
         static let savedBatteryLimit = "savedBatteryLimit"
         static let savedThermalProfile = "savedThermalProfile"
         static let savedEcFanMode = "savedEcFanMode"
         static let autoEcThermalAssist = "autoEcThermalAssist"
+    }
+
+    /// 菜单栏渲染状态指纹：用于跳过完全一致的帧重绘，减少静止桌面触发 GPU Slumber 唤醒
+    private struct StatusBarRenderKey: Equatable {
+        let symbolName: String
+        let titleText: String
+        let showNetSpeed: Bool
+        let isDarkBar: Bool
+        let txText: String
+        let rxText: String
+        let txActive: Bool
+        let rxActive: Bool
     }
 
     private let bridge = SystemBridge.shared
@@ -30,6 +43,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     private let store = TelemetryStore()
 
     private var statusItem: NSStatusItem!
+    private var statusAppearanceObservation: NSKeyValueObservation?
     private var popover: NSPopover!
     private var detachedPanel: NSPanel?
     private var isAlwaysOnTop: Bool = true
@@ -61,12 +75,22 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     private var battery = BatteryTelemetry()
     private var thermal = ThermalTelemetry()
     private var audio = AudioDspTelemetry()
+    private var network = NetworkTelemetry()
+    private var lastStatusRenderKey: StatusBarRenderKey?
     private var audioSaveWorkItem: DispatchWorkItem?
     private var lastAudioWriteAt: Date = .distantPast
     private var cpuSnapshot = CpuLoadSnapshot()
     private var cpuPower = CpuPowerSnapshot()
     private var isAutoQuietActive = false
     private var lastErrorMessage: String?
+
+    private var showNetSpeedInMenuBar: Bool {
+        get {
+            if defaults.object(forKey: PrefKeys.showNetSpeedInMenuBar) == nil { return true }
+            return defaults.bool(forKey: PrefKeys.showNetSpeedInMenuBar)
+        }
+        set { defaults.set(newValue, forKey: PrefKeys.showNetSpeedInMenuBar) }
+    }
 
     private var autoEcThermalAssistEnabled: Bool {
         get {
@@ -148,6 +172,12 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             button.target = self
             button.action = #selector(handleStatusItemClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            statusAppearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    self?.lastStatusRenderKey = nil
+                    self?.updateStatusBarAppearance()
+                }
+            }
         }
         contextMenu.autoenablesItems = false
         contextMenu.delegate = self
@@ -196,6 +226,9 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         cpuSampler.reset()
         autoGovernor.resetToQuiet()
         powerEstimator.resetSmoothing()
+        bridge.resetNetworkMonitor()
+        network.rxBytesPerSec = 0
+        network.txBytesPerSec = 0
     }
 
     @objc private func handleSystemWake() {
@@ -204,6 +237,9 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         autoGovernor.resetToQuiet()
         powerEstimator.resetSmoothing()
         bridge.resetPLD()
+        bridge.resetNetworkMonitor()
+        network.rxBytesPerSec = 0
+        network.txBytesPerSec = 0
         lastOnBatteryState = nil
 
         if autoRestoreOnLaunch && strategy != .monitorOnly {
@@ -501,10 +537,11 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         contextMenu.removeAllItems()
 
         let sysPart = cpuPower.displayPld.map { String(format: "SYS %.1fW · ", $0.systemW) } ?? ""
+        let netPart = network.isConnected ? " · ↓\(network.compactRxText) ↑\(network.compactTxText)" : ""
         let header = NSMenuItem(
             title: String(
-                format: "Yoga Slim 7x v1.7 · %@CPU %.1fW · %d%% · %d RPM",
-                sysPart, cpuPower.totalWatts, battery.percent, max(0, thermal.ecFanRpm)
+                format: "Yoga Slim 7x v1.8 · %@CPU %.1fW · %d%% · %d RPM%@",
+                sysPart, cpuPower.totalWatts, battery.percent, max(0, thermal.ecFanRpm), netPart
             ),
             action: nil,
             keyEquivalent: ""
@@ -515,6 +552,13 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
         let winTitle = store.isDetachedWindowOpen ? "收回独立悬浮窗" : "打开独立悬浮窗（实时盯盘）"
         contextMenu.addItem(makeContextItem(title: winTitle, action: #selector(ctxToggleDetachedWindow)))
+
+        let netToggleItem = makeContextItem(
+            title: "📶 菜单栏显示实时网速（双行样式 A）",
+            action: #selector(ctxToggleShowNetSpeed)
+        )
+        netToggleItem.state = showNetSpeedInMenuBar ? .on : .off
+        contextMenu.addItem(netToggleItem)
 
         // 仿 SoundSource 音效预设右键快捷子菜单（0.15 秒免密盲切）
         let audioSub = NSMenu()
@@ -598,6 +642,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     }
 
     @objc private func ctxToggleDetachedWindow() { handleToggleDetachedWindow() }
+    @objc private func ctxToggleShowNetSpeed() { handleToggleShowNetSpeedInMenuBar() }
     @objc private func ctxToggleQuickCool() { handleToggleQuickCool() }
     @objc private func ctxCopySnapshot() { handleCopyDiagnosticSnapshot() }
     @objc private func ctxQuitApp() { handleQuitApp() }
@@ -641,6 +686,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
         var latestThermal = bridge.readThermalTelemetry()
         thermal = latestThermal
+        network = bridge.readNetworkTelemetry()
 
         var didChangeControl = false
         if strategy == .autoQuiet && isAutoQuietActive {
@@ -825,6 +871,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     private func refreshAllTelemetry(recordPowerPoint: Bool = false) {
         battery = bridge.readBatteryTelemetry()
         thermal = bridge.readThermalTelemetry()
+        network = bridge.readNetworkTelemetry()
         let preserveCfg = (Date().timeIntervalSince(lastAudioWriteAt) < 1.2) ? audio.config : nil
         audio = bridge.readAudioDspTelemetry(preserveConfig: preserveCfg)
         healCpuFreqIfNeeded()
@@ -866,6 +913,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         store.battery = battery
         store.thermal = thermal
         store.audio = audio
+        store.network = network
         store.cpuSnapshot = cpuSnapshot
         store.cpuPower = cpuPower
         store.powerHistory = powerEstimator.samples(for: store.selectedWindow)
@@ -878,6 +926,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         store.ecBoostMaxSec = manualQuickCoolMaxSec
         store.autoEcThermalAssistEnabled = autoEcThermalAssistEnabled
         store.displayStyle = currentDisplayStyle
+        store.showNetSpeedInMenuBar = showNetSpeedInMenuBar
         store.autoRestoreOnLaunch = autoRestoreOnLaunch
         store.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
         store.isAlwaysOnTop = isAlwaysOnTop
@@ -894,11 +943,6 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             symbolName = "battery.100percent.bolt"
         } else {
             symbolName = "battery.75percent"
-        }
-        if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "X1E 电源与散热状态") {
-            image.isTemplate = true
-            button.image = image
-            button.imagePosition = .imageLeading
         }
 
         let tempText = thermal.tsensValid ? String(format: "%.0f°C", thermal.maxTempC) : "--°C"
@@ -937,12 +981,155 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             titleText = " \(recPrefix)\(battery.percent)%\(limitBadge)\(overlaySuffix)"
         }
 
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        ]
-        button.attributedTitle = NSAttributedString(string: titleText, attributes: attrs)
+        let showNet = showNetSpeedInMenuBar
+        let bestAppearance = button.effectiveAppearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight])
+        let isDarkBar = (bestAppearance == .darkAqua || bestAppearance == .vibrantDark)
+        let txText = network.compactTxText
+        let rxText = network.compactRxText
+        let txActive = network.txBytesPerSec >= NetworkSpeedFormatter.menuBarIdleThresholdBps
+        let rxActive = network.rxBytesPerSec >= NetworkSpeedFormatter.menuBarIdleThresholdBps
+
+        let renderKey = StatusBarRenderKey(
+            symbolName: symbolName,
+            titleText: titleText,
+            showNetSpeed: showNet,
+            isDarkBar: showNet ? isDarkBar : false,
+            txText: showNet ? txText : "",
+            rxText: showNet ? rxText : "",
+            txActive: showNet ? txActive : false,
+            rxActive: showNet ? rxActive : false
+        )
+
+        // 静止桌面防 GPU 唤醒优化：文本与双行网速（含均 0K 静默态）完全未变化时直接跳过菜单栏重绘
+        if renderKey != lastStatusRenderKey {
+            lastStatusRenderKey = renderKey
+            if showNet {
+                button.attributedTitle = NSAttributedString(string: "")
+                button.imagePosition = .imageOnly
+                button.image = renderCompositeStatusImage(
+                    symbolName: symbolName,
+                    titleText: titleText,
+                    isDarkBar: isDarkBar,
+                    txText: txText,
+                    rxText: rxText,
+                    txActive: txActive,
+                    rxActive: rxActive
+                )
+            } else {
+                if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "X1E 电源与散热状态") {
+                    image.isTemplate = true
+                    button.image = image
+                    button.imagePosition = .imageLeading
+                }
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                ]
+                button.attributedTitle = NSAttributedString(string: titleText, attributes: attrs)
+            }
+        } else if network.isMenuBarIdle && !store.isUIVisible {
+            // 上下行均为 0K 且其余遥测指纹未变时，跳过 toolTip 更新避免触碰菜单栏按钮状态
+            return
+        }
+
         let sysTip = cpuPower.batterySystemWatts.map { String(format: " | 整机 %.1fW", $0) } ?? ""
-        button.toolTip = "策略: \(strategy.shortTitle) | 电量 \(battery.percent)% | CPU \(cpuPowerText) (\(cpuPower.source.shortBadge))\(sysTip) | \(battery.stateLabel) \(currentSigned) | 限充 \(battery.limitStopSoc)% | SoC \(tempText)\(ecBoardTip) | 风扇 \(fanText) RPM\(autoBadge)\n左键打开/收起独立悬浮窗 · 右键快捷菜单"
+        let netIfaceLabel = network.isConnected ? (network.activeInterface.isEmpty ? "物理网卡" : network.activeInterface) : "无连接"
+        let netTip = " | 网络(\(netIfaceLabel)) ↓\(NetworkSpeedFormatter.detailedRate(network.rxBytesPerSec)) ↑\(NetworkSpeedFormatter.detailedRate(network.txBytesPerSec)) (累计 ↓\(NetworkSpeedFormatter.totalBytes(network.totalRxBytes)) ↑\(NetworkSpeedFormatter.totalBytes(network.totalTxBytes)))"
+        button.toolTip = "策略: \(strategy.shortTitle) | 电量 \(battery.percent)% | CPU \(cpuPowerText) (\(cpuPower.source.shortBadge))\(sysTip) | \(battery.stateLabel) \(currentSigned) | 限充 \(battery.limitStopSoc)% | SoC \(tempText)\(ecBoardTip) | 风扇 \(fanText) RPM\(autoBadge)\(netTip)\n左键打开/收起独立悬浮窗 · 右键快捷菜单"
+    }
+
+    /// 渲染样式 A 组合菜单栏图像（电池符号 + 单行遥测 + 彩色双行上下堆叠网速：上粉紫 #EB88FF / 下蔚蓝 #3EAAFF）
+    private func renderCompositeStatusImage(
+        symbolName: String,
+        titleText: String,
+        isDarkBar: Bool,
+        txText: String,
+        rxText: String,
+        txActive: Bool,
+        rxActive: Bool
+    ) -> NSImage {
+        let barHeight: CGFloat = 22.0
+        let primaryColor = isDarkBar
+            ? NSColor.white
+            : NSColor.black.withAlphaComponent(0.88)
+        let separatorColor = isDarkBar
+            ? NSColor.white.withAlphaComponent(0.24)
+            : NSColor.black.withAlphaComponent(0.22)
+
+        // 参考色板：深色菜单栏直出 #EB88FF（上行粉紫）与 #3EAAFF（下行蔚蓝），浅色菜单栏同色相提对比
+        let baseTxColor = isDarkBar
+            ? NSColor(srgbRed: 0.922, green: 0.533, blue: 1.000, alpha: 1.0)
+            : NSColor(srgbRed: 0.690, green: 0.220, blue: 0.800, alpha: 1.0)
+        let baseRxColor = isDarkBar
+            ? NSColor(srgbRed: 0.243, green: 0.667, blue: 1.000, alpha: 1.0)
+            : NSColor(srgbRed: 0.000, green: 0.435, blue: 0.839, alpha: 1.0)
+        let txColor = txActive ? baseTxColor : baseTxColor.withAlphaComponent(0.88)
+        let rxColor = rxActive ? baseRxColor : baseRxColor.withAlphaComponent(0.88)
+
+        let symCfg = NSImage.SymbolConfiguration(pointSize: 13.0, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [primaryColor]))
+        let symImg = NSImage(systemSymbolName: symbolName, accessibilityDescription: "X1E 电源与实时网速")?
+            .withSymbolConfiguration(symCfg)
+        let iconSize = symImg?.size ?? NSSize(width: 17.0, height: 11.0)
+
+        let titleFont = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .medium)
+        let titleAttr = NSAttributedString(
+            string: titleText,
+            attributes: [.font: titleFont, .foregroundColor: primaryColor]
+        )
+        let titleSize = titleAttr.size()
+
+        let netFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        let arrowFont = NSFont.systemFont(ofSize: 8.5, weight: .bold)
+
+        let upArrow = NSAttributedString(string: "↑", attributes: [.font: arrowFont, .foregroundColor: txColor])
+        let downArrow = NSAttributedString(string: "↓", attributes: [.font: arrowFont, .foregroundColor: rxColor])
+        let txValAttr = NSAttributedString(string: txText, attributes: [.font: netFont, .foregroundColor: txColor])
+        let rxValAttr = NSAttributedString(string: rxText, attributes: [.font: netFont, .foregroundColor: rxColor])
+
+        let arrowColWidth: CGFloat = 6.5
+        let arrowGap: CGFloat = 1.5
+        let valueColWidth: CGFloat = max(31.0, ceil(max(txValAttr.size().width, rxValAttr.size().width)))
+        let netBlockWidth = arrowColWidth + arrowGap + valueColWidth
+
+        let sepGapBefore: CGFloat = 5.5
+        let sepLineWidth: CGFloat = 1.0
+        let sepGapAfter: CGFloat = 5.0
+
+        let iconX: CGFloat = 0.0
+        let titleX = iconX + iconSize.width
+        let sepX = titleX + ceil(titleSize.width) + sepGapBefore
+        let netX = sepX + sepLineWidth + sepGapAfter
+        let totalWidth = ceil(netX + netBlockWidth + 1.0)
+
+        let composite = NSImage(size: NSSize(width: totalWidth, height: barHeight), flipped: false) { _ in
+            if let sym = symImg {
+                let iconY = ((barHeight - iconSize.height) * 0.5).rounded(.toNearestOrAwayFromZero)
+                sym.draw(in: NSRect(x: iconX, y: iconY, width: iconSize.width, height: iconSize.height))
+            }
+
+            let titleY = (barHeight - titleSize.height) * 0.5 + 0.5
+            titleAttr.draw(at: NSPoint(x: titleX, y: titleY))
+
+            // 细竖分隔微线，清晰隔开功耗/风扇区与彩色双行网速区
+            separatorColor.setFill()
+            NSBezierPath.fill(NSRect(x: sepX, y: 5.5, width: sepLineWidth, height: 11.0))
+
+            // 样式 A：双行上下堆叠（上 ↑ 粉紫上行 / 下 ↓ 蔚蓝下行），左箭头对齐 + 右等宽数字右对齐
+            let txLineSize = txValAttr.size()
+            let rxLineSize = rxValAttr.size()
+            let topY = barHeight - txLineSize.height + 0.5
+            let bottomY: CGFloat = 0.5
+
+            upArrow.draw(at: NSPoint(x: netX, y: topY + 0.5))
+            downArrow.draw(at: NSPoint(x: netX, y: bottomY + 0.5))
+
+            let valRightEdge = netX + netBlockWidth
+            txValAttr.draw(at: NSPoint(x: valRightEdge - txLineSize.width, y: topY))
+            rxValAttr.draw(at: NSPoint(x: valRightEdge - rxLineSize.width, y: bottomY))
+            return true
+        }
+        composite.isTemplate = false
+        return composite
     }
 
     // MARK: - DashboardActionDelegate 交互处理
@@ -1181,7 +1368,17 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
     func handleSelectDisplayStyle(_ style: StatusBarDisplayStyle) {
         currentDisplayStyle = style
+        lastStatusRenderKey = nil
         refreshAllTelemetry(recordPowerPoint: false)
+    }
+
+    func handleToggleShowNetSpeedInMenuBar() {
+        showNetSpeedInMenuBar.toggle()
+        lastStatusRenderKey = nil
+        updateStatusBarAppearance()
+        if store.isUIVisible {
+            pushStateToStore()
+        }
     }
 
     func handleToggleAutoRestore() {
@@ -1238,7 +1435,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             powerStats: stats,
             autoModeNote: autoDesc,
             ecAssistNote: assistDesc,
-            cpuSnapshot: cpuSnapshot
+            cpuSnapshot: cpuSnapshot,
+            network: network
         )
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)

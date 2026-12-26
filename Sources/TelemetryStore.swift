@@ -24,6 +24,7 @@ protocol DashboardActionDelegate: AnyObject {
     func handleSelectCpuMode(tag: Int)
     func handleSelectThermalLimitC(_ tempC: Int)
     func handleSelectDisplayStyle(_ style: StatusBarDisplayStyle)
+    func handleToggleShowNetSpeedInMenuBar()
     func handleToggleAutoRestore()
     func handleToggleLaunchAtLogin()
     func handleToggleDetachedWindow()
@@ -67,6 +68,7 @@ final class TelemetryStore: ObservableObject {
     @Published var powerHistory: [PowerHistorySample] = []
     @Published var powerStats = PowerWindowStats()
     @Published var audio = AudioDspTelemetry()
+    @Published var network = NetworkTelemetry()
 
     // 顶部分段标签与图表交互偏好（仅前端展示状态）
     @Published var selectedTab: ControlBarTab = .system
@@ -85,6 +87,7 @@ final class TelemetryStore: ObservableObject {
 
     // 偏好与界面反馈
     @Published var displayStyle: StatusBarDisplayStyle = .withCpuPower
+    @Published var showNetSpeedInMenuBar: Bool = true
     @Published var autoRestoreOnLaunch: Bool = true
     @Published var launchAtLoginEnabled: Bool = false
     @Published var isDetachedWindowOpen: Bool = false

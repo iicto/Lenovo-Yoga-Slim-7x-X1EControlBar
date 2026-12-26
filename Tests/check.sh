@@ -23,9 +23,9 @@ EOF
     args+=(-vfsoverlay "$work/overlay.yaml")
 fi
 
-for suite in verify_estimator verify_yoga verify_audio; do
+for suite in verify_estimator verify_yoga verify_audio verify_net; do
     echo "== 运行测试: $suite =="
-    swiftc "${args[@]}" Sources/{YogaPower,Models,AudioStudio,AutoGovernor,CpuPowerEstimator}.swift "Tests/$suite.swift" -o "$work/$suite"
+    swiftc "${args[@]}" Sources/{YogaPower,Models,NetworkSpeedMonitor,AudioStudio,AutoGovernor,CpuPowerEstimator}.swift "Tests/$suite.swift" -o "$work/$suite"
     "$work/$suite"
 done
 

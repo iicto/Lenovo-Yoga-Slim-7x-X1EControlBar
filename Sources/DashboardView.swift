@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// X1EControlBar v1.7.0 现代化控制面板主视图（深空暗黑圆角独立悬浮窗，融合仿 SoundSource 四扬声器与 AI 降噪麦控制台）
+/// X1EControlBar v1.8.0 现代化控制面板主视图（深空暗黑圆角独立悬浮窗，融合实时网速、四扬声器音效与 AI 降噪麦控制台）
 struct DashboardView: View {
     @ObservedObject var store: TelemetryStore
     var useScrollView: Bool = true
@@ -114,6 +114,7 @@ struct DashboardView: View {
                 PowerCurveView(store: store)
                 thermalControlCard
                 batteryControlCard
+                networkSpeedCard
                 diagnosticsAndCaptureCard
                 advancedDrawerCard
             }
@@ -210,7 +211,7 @@ struct DashboardView: View {
                 HStack(spacing: 5) {
                     Text("Yoga Slim 7x 控制台")
                         .font(.system(size: 13.5, weight: .bold))
-                    Text("v1.7")
+                    Text("v1.8")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
@@ -944,6 +945,118 @@ struct DashboardView: View {
         .overlay(cardBorder)
     }
 
+    // MARK: - 实时网络速率与开机累计流量卡片（零子进程原生采集）
+
+    private var networkSpeedCard: some View {
+        let n = store.network
+        let rxParts = NetworkSpeedFormatter.splitDetailedRate(n.rxBytesPerSec)
+        let txParts = NetworkSpeedFormatter.splitDetailedRate(n.txBytesPerSec)
+        let ifaceName = n.isConnected ? (n.activeInterface.isEmpty ? "物理网卡" : n.activeInterface) : "无连接"
+
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Label("实时网络速率", systemImage: "network")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(n.isConnected ? Color.green : Color.secondary.opacity(0.6))
+                        .frame(width: 5.5, height: 5.5)
+                    Text(ifaceName)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(n.isConnected ? Color.primary : Color.secondary)
+                }
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule().fill((n.isConnected ? Color.green : Color.secondary).opacity(0.14))
+                )
+
+                Button {
+                    store.actionDelegate?.handleToggleShowNetSpeedInMenuBar()
+                } label: {
+                    Text(store.showNetSpeedInMenuBar ? "菜单栏已显" : "菜单栏已隐")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(store.showNetSpeedInMenuBar ? Color.accentColor : Color.secondary)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule().fill((store.showNetSpeedInMenuBar ? Color.accentColor : Color.primary).opacity(store.showNetSpeedInMenuBar ? 0.16 : 0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("一键开启或隐藏菜单栏右侧双行实时网速（样式 A）")
+            }
+
+            HStack(spacing: 8) {
+                let downTint = Color(red: 0.243, green: 0.667, blue: 1.000)
+                let upTint = Color(red: 0.922, green: 0.533, blue: 1.000)
+
+                // 下行速率与开机累计接收（与菜单栏蔚蓝 #3EAAFF 同色系）
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(downTint)
+                        Text("实时下行")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(rxParts.value)
+                            .font(.system(size: 19, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(downTint)
+                        Text(rxParts.unit)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("开机接收 \(NetworkSpeedFormatter.totalBytes(n.totalRxBytes))")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.04)))
+
+                // 上行速率与开机累计发送（与菜单栏粉紫 #EB88FF 同色系）
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(upTint)
+                        Text("实时上行")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(txParts.value)
+                            .font(.system(size: 19, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(upTint)
+                        Text(txParts.unit)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("开机发送 \(NetworkSpeedFormatter.totalBytes(n.totalTxBytes))")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.04)))
+            }
+        }
+        .padding(12)
+        .background(cardBackground)
+        .overlay(cardBorder)
+    }
+
     // MARK: - 折叠抽屉 2：高级内核调试与偏好设置
 
     private var advancedDrawerCard: some View {
@@ -1029,6 +1142,11 @@ struct DashboardView: View {
                     .controlSize(.small)
                     .frame(maxWidth: 150)
                 }
+
+                tuningToggleRow(
+                    title: "菜单栏显示实时网速（样式 A 双行）",
+                    isOn: store.showNetSpeedInMenuBar
+                ) { store.actionDelegate?.handleToggleShowNetSpeedInMenuBar() }
 
                 tuningToggleRow(
                     title: "启动与唤醒自动恢复上次策略",

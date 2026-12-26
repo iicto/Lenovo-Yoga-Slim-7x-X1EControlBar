@@ -1,12 +1,12 @@
-# Lenovo Yoga Slim 7x · X1EControlBar v1.7.0
+# Lenovo Yoga Slim 7x · X1EControlBar v1.8.0
 
 <p align="center">
   <strong>Lenovo Yoga Slim 7x (14Q8X9 / <code>83ED</code> · Snapdragon <code>X1E-78-100</code>) 原生 macOS 菜单栏一站式控制中心</strong><br/>
-  集电池 PMIC 限充 · <code>EC63-quiet55</code> 静音温控 · PLD 硬件分路实时曲线 · 仿 SoundSource 四扬声器音效工坊 · RNNoise AI 降噪麦控制台于一体
+  集电池 PMIC 限充 · <code>EC63-quiet55</code> 静音温控 · PLD 硬件分路实时曲线 · 样式 A 双行彩色实时网速 · 仿 SoundSource 四扬声器音效工坊 · RNNoise AI 降噪麦控制台于一体
 </p>
 
 <p align="center">
-  <a href="https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar/releases/latest"><img src="https://img.shields.io/badge/Release-v1.7.0-2563eb?style=flat-square" alt="Release v1.7.0" /></a>
+  <a href="https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar/releases/latest"><img src="https://img.shields.io/badge/Release-v1.8.0-2563eb?style=flat-square" alt="Release v1.8.0" /></a>
   <img src="https://img.shields.io/badge/macOS-15%20%7C%2026%20%7C%2027-0f172a?style=flat-square&logo=apple" alt="macOS 15/26/27" />
   <img src="https://img.shields.io/badge/Arch-ARM64%20(X1E--78--100)-0891b2?style=flat-square" alt="ARM64 X1E-78-100" />
   <img src="https://img.shields.io/badge/Swift-5%20%C2%B7%20Zero%20Deps-f97316?style=flat-square&logo=swift&logoColor=white" alt="Pure Swift 5" />
@@ -33,16 +33,27 @@
 
 | 模块 | 对应仓库 / 组件 | 作用 | 是否必需 |
 | :--- | :--- | :--- | :---: |
-| **菜单栏控制中心** | 本仓库 (`X1EControlBar.app v1.7.0`) | 电源散热调校、PLD 实时曲线、四扬声器 & AI 降噪麦可视化控制台 | **必需** |
+| **菜单栏控制中心** | 本仓库 (`X1EControlBar.app v1.8.0`) | 电源散热调校、PLD 实时曲线、实时双行网速、四扬声器 & AI 降噪麦可视化控制台 | **必需** |
 | **四扬声器 DSP + AI 降噪麦驱动** | [iicto/X1EAudio-MicNS v2.2.0](https://github.com/iicto/X1EAudio-MicNS) | 提供 4 通道 LR4 主动分频 DSP、13 套音效预设、RNNoise 降噪麦与 0.15s 免密热加载 | 使用「音效工坊」必需 |
 | **硬件功放解封内核与引导** | [iicto/Snapdragon-Hackintosh (`integrated-20261221`)](https://github.com/iicto/Snapdragon-Hackintosh/tree/integrated-20261221) | 4 颗 WSA8845 功放高低音独立推力解封（低音 `+3.0 dB` / 高音 `0.0 dB`）、合盖唤醒音频修复与 PLD/EC sysctl | 推荐配套 |
 | **EC63 静音风扇固件** | 本仓库 `firmware/` 目录 | `EC 00.63.00` + `Mode 0x11` `55 °C` 零噪停转风扇曲线 + EC62 黄金回滚底包 | 可选增强 |
 
 ---
 
-## 核心特性（v1.7.0）
+## 核心特性（v1.8.0）
 
-### 1. 仿 SoundSource「音效工坊」：四扬声器 DSP + AI 降噪麦克风
+### 1. 零子进程实时网速监控与样式 A 彩色双行菜单栏（v1.8.0 新增）
+<p align="left">
+  <img src="docs/preview-v1.8.0-netbar.png" alt="样式 A 双行彩色菜单栏实时网速（深浅色菜单栏自适应）" width="320" />
+</p>
+
+- **零子进程原生采集**：复用现有 `1s` 采样节拍，通过 BSD 原生 `sysctl(NET_RT_IFLIST2)` 直接读取活跃物理网卡（`en*` / `pdp_ip*`）64-bit 收发字节计数（异常时自动回退 `getifaddrs` 32-bit 计数并启用回绕保护），精准过滤 `lo0 / utun* / awdl* / llw* / bridge*` 防重复计数，单次耗时 `< 0.05 ms`；
+- **防尖峰与自动归零**：内置合盖深睡唤醒首帧防尖峰（`reset()` + `dt > 5s` 断点保护）与断网自动归零，杜绝醒后闪出假几百 MB/s；
+- **样式 A 双行上下堆叠（省宽定宽 + 深浅色自适应）**：紧接在电量/功耗/温度/风扇右侧，深色菜单栏直出**上行粉紫 `#EB88FF` / 下行蔚蓝 `#3EAAFF`**，浅色菜单栏自动切换同色相高对比色并通过 `effectiveAppearance` KVO 实时跟随壁纸明暗变化；固定列宽零左右抖动；
+- **防 GPU Slumber 唤醒跳过重绘**：内置 `StatusBarRenderKey` 帧去重，当上下行均 `< 1 KB/s`（静默 `0K`）且其余数值未变时完全跳过菜单栏重绘；
+- **同色系悬浮窗卡片 & 独立显隐开关**：悬浮窗「实时网络速率」卡片展示实时下行/上行速率、本次开机累计收发流量与活跃接口名（`en0`），右键快捷菜单、卡片胶囊与高级偏好设置均支持一键显隐。
+
+### 2. 仿 SoundSource「音效工坊」：四扬声器 DSP + AI 降噪麦克风
 - **同窗二级切换，不额外占菜单栏图标**：顶栏极简两栏切换 `电源与散热 | 音效工坊`，音效工坊内部切换 `🔊 四扬声器 | 🎙 AI 降噪麦`；电源首页顶部提供极简 1 行**音麦双态快捷条**，右键菜单提供「🎛 音效」与「🎙 麦克风」双快捷子菜单；
 - **四扬声器 4 通道 DSP V2.1 实时调音**（配套 `X1EAudio-MicNS v2.2.0`）：
   - **13 套实听校准预设 + 自定义预设管理**：内置 `MacBook 暖厚 / 杜比影院 / 魔力增响 / 深夜影院 / Hi-Fi 原声 / 重低音 / 流行 Pop / 清澈人声 / 古典爵士 / 电音舞曲 / 游戏辨位 / 护耳柔高音 / 原始直通`，支持自由保存与删除自定义预设；
@@ -54,13 +65,13 @@
   - **0.15 秒免密热调降噪与拾音**：三档场景快选（`轻度自然 60% / 均衡会议 85% / 强力净噪 100%`）、`0–100%` 干湿比滑块、`-6 ~ +18 dB` 前置拾音增益（内置 `tanh` 防爆音软限幅）、120 ms 柔和 VAD 背景静音门及 `双麦平均 / 仅左麦 / 仅右麦 / 差分反相` 阵列拾音模式热切；
   - **零耗电运行态反馈**：录音活跃时实时展示降噪抑制 dB 与人声 VAD 概率，待机 0% CPU 零磁盘唤醒；扬声器调音与麦克风配置彻底解耦互不覆盖。
 
-### 2. 统一四策略功耗引擎 + 核心控制全模式解耦
+### 3. 统一四策略功耗引擎 + 核心控制全模式解耦
 - **原生节能（推荐）**：保留内核原生三簇动态调频（`gov=3`，Yoga 闲时可降至 `710.4 MHz`），离电时自动事务级降低 GPU 加速下限（`anim_opp=0 / swap_opp=3 / target=75`），插电、切换、休眠或退出时无损精准还原，并自动跳过已被外部工具修改的键；
 - **静音自适应 (`AutoGovernor`)**：默认稳驻 `S0 (1.67 GHz)` 过滤桌面短突刺，高载自动跃升 `S1 (2.52 GHz) → S2 (3.42 GHz)`，内置睡眠唤醒 `+1.5s / +4.0s` 双重校频自愈与高温自动借调 EC 增风；
 - **仅监控 / 手动预设**：支持完全只读监控，或自由切换 `极静办公 / 均衡省电 / 原厂默认` 与底层 sysctl 微调；
 - **全模式解耦**：无论处于哪种调频策略，**PMIC 电池硬件限充（65% / 85% / 95% / 100%）** 与 **`EC63-quiet55` 风扇余量 / 档位切换 / ❄️ 一键速冷** 始终保持可见且可用。
 
-### 3. 三级硬件功耗源 + 2 秒防锯齿保持 + 30 分钟实时曲线
+### 4. 三级硬件功耗源 + 2 秒防锯齿保持 + 30 分钟实时曲线
 - **三级功耗源降级链（诚实标注来源）**：
   1. **Yoga PLD 硬件分路实测 (`debug.x1e_power`)**：严格校验 `ms1000` / `ms100` 双窗口时间戳单调递增（首帧仅作基准），直接读取三簇 CPU（`c0/c1/c2`）、整机 `SYS`、非 CPU 余量与 `USB 输入/输出`（标注 **`PLD 实测`**，插电亦可绘出真实整机曲线）；
   2. **内核 CPU 硬件功率 (`debug.x1e_cpu_power_mw`)**：自动探测纯 CPU 硬件功率接口（标注 **`硬件实测`**）；
@@ -69,12 +80,12 @@
 - **原生 `Canvas` 30 分钟动态曲线**：支持 `1分钟 / 5分钟 / 30分钟`（1800 点环形缓冲）切换、均值/峰值统计、整机功耗虚线对比、鼠标悬停准星读数与 `C0 / C1 / C2` 三簇分解；
 - **紧凑菜单栏样式**：支持 `含整机/CPU`（如 `8.0/4.3W`）、`含 CPU 功率`、`含实时电流`、`紧凑`、`极简` 5 种状态栏样式。
 
-### 4. 硬件诊断（PSCI / DDR）与 30 列 CSV 功耗录制
+### 5. 硬件诊断（PSCI / DDR）与 30 列 CSV 功耗录制
 - 默认展开「硬件诊断与 CSV 功耗录制」卡片（可折叠）：直观展示 `machdep.x1e_idle` PSCI 空闲态与成功/错误计数、`debug.x1e_memlat_status` 的 `DDR / LLCC` 带宽请求；
 - 支持一键录制 `3 / 5 / 10 分钟` 30 列结构化 CSV（含 PLD 分路、CPU/GPU 频点与温度、PSCI、DDR/LLCC、VPU 编解码、OLED 刷新率与亮度）；
 - 「复制诊断快照」一键汇总功耗、电池、散热、四扬声器 DSP 与 AI 降噪麦完整运行态，方便排障与社区交流。
 
-### 5. 深空暗黑圆角独立悬浮窗（左键直开）
+### 6. 深空暗黑圆角独立悬浮窗（左键直开）
 - **左键菜单栏图标**：默认直接打开 / 收起无灰色标题栏遮挡的深空暗黑圆角独立悬浮窗（16pt 圆角 + 微光描边），首次自动停靠于菜单栏图标正下方偏右；
 - **自由拖拽与常驻置顶**：按住空白区即可任意拖动，支持 `hidesOnDeactivate = false` 实时盯盘；顶栏右侧提供 `📌 置顶切换`、`🔄 立即刷新`、`✕ 收起` 三个极简按钮。
 
@@ -83,7 +94,7 @@
 ## 快速安装
 
 ### 方式一：直接下载 Release 预编译 ARM64 安装包（推荐）
-前往本仓库 [Releases](https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar/releases/latest) 下载 `X1EControlBar-v1.7.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
+前往本仓库 [Releases](https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar/releases/latest) 下载 `X1EControlBar-v1.8.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
 
 > 如需使用「音效工坊」的四扬声器 13 套预设与 AI 降噪麦热调，请同步从 [iicto/X1EAudio-MicNS Releases](https://github.com/iicto/X1EAudio-MicNS/releases/latest) 安装 `X1EAudio.driver v2.2.0`。
 
@@ -102,7 +113,7 @@ open -a /Applications/X1EControlBar.app
 
 ### 跨架构编译、非 Yoga Mac 演示模式与全套单测
 ```bash
-# 1. 运行全套 13 组单元测试（功率物理模型 + PLD/PSCI/防锯齿/CSV/BatteryGPU + 音效与 AI 降噪麦）
+# 1. 运行全套 19 组单元测试（功率物理模型 + PLD/PSCI/防锯齿/CSV/BatteryGPU + 音效与 AI 降噪麦 + 实时网速）
 bash Tests/check.sh
 
 # 2. 在 Intel Mac 上为 Yoga Slim 7x 交叉编译 ARM64 版本
@@ -164,11 +175,12 @@ cd firmware && shasum -a 256 -c SHA256SUMS.txt
 ```text
 Lenovo-Yoga-Slim-7x-X1EControlBar/
 ├── build.sh                     # 单步编译与严格自签名脚本（支持 arm64 交叉编译）
-├── Resources/Info.plist         # 应用元信息（v1.7.0 / Build 9）
+├── Resources/Info.plist         # 应用元信息（v1.8.0 / Build 10）
 ├── Sources/
 │   ├── main.swift               # 菜单栏常驻入口、单实例防重与退出还原钩子
 │   ├── YogaPower.swift          # PLD 分路解析、PSCI 空闲态、BatteryGPU、ControlStrategy 与 30 列 CSV 录制
 │   ├── Models.swift             # 电池/散热/CPU功率模型与 EC63-quiet55 余量算法
+│   ├── NetworkSpeedMonitor.swift # 零子进程 NET_RT_IFLIST2 64-bit 物理网卡采样、回绕/唤醒防尖峰与样式 A 格式化
 │   ├── AudioStudio.swift        # 13 套四扬声器预设、10 段 EQ、AI 降噪麦热调模型与 WSA8845 反相 dB 解析
 │   ├── AutoGovernor.swift       # host_processor_info 12核采样与 S0/S1/S2 自适应状态机
 │   ├── CpuPowerEstimator.swift  # 三级功率源 + 2s 防锯齿短保持 + 1800s(30分钟) 环形缓冲
@@ -179,10 +191,11 @@ Lenovo-Yoga-Slim-7x-X1EControlBar/
 │   ├── DashboardView.swift      # 深空暗黑圆角悬浮窗主面板（音麦双态快捷条、策略、EC63、限充与诊断）
 │   └── AppController.swift      # 状态栏双交互、右键双音频子菜单、悬浮窗管理与 CSV 录制主控
 ├── Tests/
-│   ├── check.sh                 # 一键运行全套 13 组单元测试（兼容 CLT 模块映射）
+│   ├── check.sh                 # 一键运行全套 19 组单元测试（兼容 CLT 模块映射）
 │   ├── verify_estimator.swift   # 功耗物理模型单调性、区间校准、离电约束与 30 分钟缓冲单测（5 组）
 │   ├── verify_yoga.swift        # PLD、PSCI、2s 防锯齿/CSV 零伪造、BatteryGPU 事务回滚单测（7 组）
-│   └── verify_audio.swift       # 13 套预设、10 段 EQ、AI 降噪麦往返钳位与 WSA8845 解析单测
+│   ├── verify_audio.swift       # 13 套预设、10 段 EQ、AI 降噪麦往返钳位与 WSA8845 解析单测
+│   └── verify_net.swift         # 物理口过滤、差分测速、32-bit 回绕保护、唤醒防尖峰与断网归零单测（6 组）
 ├── firmware/
 │   ├── EC163-v3-port-quiet55-64KiB.bin                   # 当前主力 EC63-quiet55 静音修改版
 │   ├── ec62-power-FnLock-S5-wake-v3-combined-128KiB.img  # EC62 黄金回滚底包
@@ -191,6 +204,7 @@ Lenovo-Yoga-Slim-7x-X1EControlBar/
 │   ├── openabl/openabl.efi                               # OpenABL UEFI 刷写工具
 │   └── SHA256SUMS.txt                                    # 固件 SHA-256 校验清单
 └── docs/
+    ├── preview-v1.8.0-netbar.png                         # v1.8.0 样式 A 双行彩色实时网速状态栏预览图
     ├── preview-v1.7.0-system.png                         # v1.7.0 电源与散热主面板预览图
     ├── preview-v1.7.0-audio.png                          # v1.7.0 四扬声器音效工坊预览图
     ├── preview-v1.7.0-mic.png                            # v1.7.0 AI 降噪麦控制台预览图
@@ -201,6 +215,7 @@ Lenovo-Yoga-Slim-7x-X1EControlBar/
 
 ## 版本演进
 
+- **v1.8.0**：新增零子进程实时网速监控（BSD `NET_RT_IFLIST2` 64-bit 采样 + 32-bit 回绕/唤醒防尖峰 + 断网归零）、样式 A 双行彩色菜单栏（深色上行 `#EB88FF` / 下行 `#3EAAFF`、浅色高对比自适应与静止免重绘防 GPU 唤醒）及悬浮窗同色系实时网速卡片，补齐 `Tests/verify_net.swift` 6 组单元测试；
 - **v1.7.0**：整合 AI 降噪麦克风控制台（CoreAudio 一键切麦、HAL 全局硬闭麦、降噪干湿比/软限幅增益/柔和 VAD 门限/双麦模式 0.15s 免密热调）、电源页音麦双态快捷条与右键麦克风子菜单；
 - **v1.6.0**：融合仿 SoundSource 四扬声器「音效工坊」（13 套实听校准预设、自定义预设、四维精调、10 段 ISO 图形 EQ、WSA8845 高低音硬件 PA 遥测）；
 - **v1.5.0**：融合 Yoga PLD 硬件分路实测、离电 GPU 节能、2 秒防锯齿保持、30 分钟实时曲线、PSCI/DDR 诊断与 30 列 CSV 录制、左键直开深空暗黑圆角独立悬浮窗；

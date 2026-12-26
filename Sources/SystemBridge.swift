@@ -11,13 +11,16 @@ final class SystemBridge {
     /// 是否处于 UI 演示模式（真机正常启动恒为 false）
     let isDemoMode: Bool
 
-    // PLD 硬件分路功率读取器与离电 GPU 节能事务状态机
+    // PLD 硬件分路功率读取器、离电 GPU 节能事务状态机与实时网速采样器
     private var pldReader = PLDReader()
     private var batteryGPU = BatteryGPU()
+    private let networkMonitor = NetworkSpeedMonitor()
 
     var gpuNeedsRestore: Bool { batteryGPU.needsRestore }
 
     // 演示模式虚拟状态（仅在 isDemoMode == true 时使用）
+    private var demoNetRxTotal: UInt64 = 1_374_389_535
+    private var demoNetTxTotal: UInt64 = 258_048_000
     private var demoMicUseNoiseReduced: Bool = true
     private var demoTick: Int = 0
     private var demoPldStamp: UInt64 = 41_450_000_000
@@ -578,6 +581,19 @@ final class SystemBridge {
         return tel
     }
 
+    // MARK: - 实时网络速率采集（零子进程 BSD 原生计数）
+
+    func resetNetworkMonitor() {
+        networkMonitor.reset()
+    }
+
+    func readNetworkTelemetry() -> NetworkTelemetry {
+        if isDemoMode {
+            return makeDemoNetworkTelemetry()
+        }
+        return networkMonitor.sampleSystem()
+    }
+
     // MARK: - 诊断快照导出
 
     func buildDiagnosticSnapshot(
@@ -589,7 +605,8 @@ final class SystemBridge {
         powerStats: PowerWindowStats,
         autoModeNote: String = "关闭",
         ecAssistNote: String = "待命",
-        cpuSnapshot: CpuLoadSnapshot? = nil
+        cpuSnapshot: CpuLoadSnapshot? = nil,
+        network: NetworkTelemetry? = nil
     ) -> String {
         let formatter = ISO8601DateFormatter()
         let ts = formatter.string(from: Date())
@@ -624,8 +641,16 @@ final class SystemBridge {
         let audioCfg = AudioConfigStore.shared.loadConfig().config
         let micDev = readMicInputDeviceState()
 
+        let netSummary: String
+        if let n = network {
+            let ifaceLabel = n.isConnected ? (n.activeInterface.isEmpty ? "活跃物理口" : n.activeInterface) : "无连接"
+            netSummary = "接口=\(ifaceLabel) | 实时下行=\(NetworkSpeedFormatter.detailedRate(n.rxBytesPerSec)) 实时上行=\(NetworkSpeedFormatter.detailedRate(n.txBytesPerSec)) | 开机累计 ↓\(NetworkSpeedFormatter.totalBytes(n.totalRxBytes)) ↑\(NetworkSpeedFormatter.totalBytes(n.totalTxBytes))"
+        } else {
+            netSummary = "-"
+        }
+
         return """
-        === X1EControlBar v1.7.0 诊断快照 (\(ts)) ===
+        === X1EControlBar v1.8.0 诊断快照 (\(ts)) ===
         [策略与功耗概览]
         当前策略: \(strategy.shortTitle) (\(policyNote))
         功率来源: \(power.source.rawValue)\(power.pldHeld ? "（短保持帧）" : "")\(power.batteryClamped ? "（已按整机功耗自校验）" : "")
@@ -659,10 +684,40 @@ final class SystemBridge {
         麦克风降噪: 默认输入=\(micDev.defaultDeviceName) | RNNoise=\(audioCfg.micNsEnable) (\(Int((audioCfg.micNsStrength * 100).rounded()))%) | 增益=\(String(format: "%+.1fdB", audioCfg.micGainDb)) | VAD门限=\(audioCfg.micVadGate) | 全局静音=\(audioCfg.micMute) | 双麦=\(audioCfg.micMixMode.rawValue)
         硬件状态: out4ch=\(audioHw.out4ch) WSA8845=\(audioHw.activeAmps)/4 \(audioHw.paSummaryText)
         内核原文: \(audioHw.rawStatus.isEmpty ? "-" : audioHw.rawStatus)
+
+        [实时网络速率]
+        \(netSummary)
         """
     }
 
     // MARK: - 演示模式虚拟遥测（仅 --demo / X1E_DEMO_MODE=1 时运行）
+
+    private func makeDemoNetworkTelemetry() -> NetworkTelemetry {
+        let phase = demoTick % 12
+        let rxBps: Double
+        let txBps: Double
+        if phase < 3 {
+            rxBps = 240
+            txBps = 120
+        } else if phase < 8 {
+            rxBps = 3_565_158 + Double(phase) * 180_000
+            txBps = 131_072 + Double(phase) * 18_000
+        } else {
+            rxBps = 14_800_000 + Double(phase % 3) * 1_200_000
+            txBps = 620_000 + Double(phase % 3) * 85_000
+        }
+        demoNetRxTotal &+= UInt64(rxBps)
+        demoNetTxTotal &+= UInt64(txBps)
+        return NetworkTelemetry(
+            rxBytesPerSec: rxBps,
+            txBytesPerSec: txBps,
+            totalRxBytes: demoNetRxTotal,
+            totalTxBytes: demoNetTxTotal,
+            activeInterface: "en0",
+            isConnected: true,
+            hasValidDelta: true
+        )
+    }
 
     private func makeDemoPLDSample() -> PLDSample {
         demoPldStamp &+= 19_200_000

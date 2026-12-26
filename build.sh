@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# 在本地或 Yoga 远端构建 X1EControlBar.app v1.7.0（纯 SwiftUI + AppKit 原生菜单栏应用）
+# 在本地或 Yoga 远端构建 X1EControlBar.app v1.8.0（纯 SwiftUI + AppKit 原生菜单栏应用）
 APP_NAME="X1EControlBar"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="${BUILD_DIR_OVERRIDE:-${SCRIPT_DIR}/build}"
@@ -46,7 +46,7 @@ EOF
     EXTRA_SWIFTC_ARGS+=(-vfsoverlay "${VFS_TMP_DIR}/clt_fix.yaml")
 fi
 
-echo "== 编译 ${APP_NAME} v1.7.0 (${TARGET_TRIPLE}) =="
+echo "== 编译 ${APP_NAME} v1.8.0 (${TARGET_TRIPLE}) =="
 swiftc \
     -O \
     -swift-version 5 \
@@ -61,6 +61,7 @@ swiftc \
     -framework ServiceManagement \
     "${SCRIPT_DIR}/Sources/YogaPower.swift" \
     "${SCRIPT_DIR}/Sources/Models.swift" \
+    "${SCRIPT_DIR}/Sources/NetworkSpeedMonitor.swift" \
     "${SCRIPT_DIR}/Sources/AudioStudio.swift" \
     "${SCRIPT_DIR}/Sources/AutoGovernor.swift" \
     "${SCRIPT_DIR}/Sources/CpuPowerEstimator.swift" \
