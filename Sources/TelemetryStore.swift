@@ -1,10 +1,11 @@
 import Combine
 import Foundation
 
-/// 顶部主导航标签
+/// 顶部三栏主导航标签（v2.0：系统概览 | 功耗与散热 | 音效工坊）
 enum ControlBarTab: String, CaseIterable, Identifiable {
-    case system = "电源与散热"
-    case audio  = "音效工坊"
+    case overview     = "系统概览"
+    case powerThermal = "功耗与散热"
+    case audio        = "音效工坊"
     var id: String { rawValue }
 }
 
@@ -33,6 +34,7 @@ protocol DashboardActionDelegate: AnyObject {
     func handleManualRefresh()
     func handleClearError()
     func handleQuitApp()
+
     // 仿 SoundSource 四扬声器 DSP 音效工坊操作
     func handleSelectAudioPreset(_ preset: AudioDspPreset)
     func handleToggleAudioBypass(enabled: Bool)
@@ -41,10 +43,21 @@ protocol DashboardActionDelegate: AnyObject {
     func handleSaveCustomAudioPreset(name: String)
     func handleApplyCustomAudioPreset(_ preset: CustomAudioPreset)
     func handleDeleteCustomAudioPreset(id: UUID)
-    // AI 降噪麦克风控制操作（v1.7.0 新增）
+
+    // AI 降噪麦克风控制操作
     func handleSelectDefaultMic(useNoiseReduced: Bool)
     func handleToggleMicMute()
     func handleSelectMicPreset(_ preset: MicNoisePreset)
+
+    // v2.0 新增：内联自定义偏好、快捷开关、多系统切换、关于与开源致谢
+    func handleUpdatePreferences(_ prefs: ControlBarPreferences)
+    func handleResetPreferencesToDefault()
+    func handleToggleQuickControl(id: String)
+    func handleRequestBootSwitch(_ target: BootSwitchTarget)
+    func handleCancelPendingBootSwitch()
+    func handleOpenAboutAndUpdates(triggerCheck: Bool)
+    func handleToggleCustomizeMode()
+    func handleToggleOverviewDetailsExpanded()
 }
 
 /// 面向 SwiftUI 仪表盘的响应式状态仓库
@@ -69,9 +82,20 @@ final class TelemetryStore: ObservableObject {
     @Published var powerStats = PowerWindowStats()
     @Published var audio = AudioDspTelemetry()
     @Published var network = NetworkTelemetry()
+    @Published var systemOverview = SystemOverviewSnapshot()
 
-    // 顶部分段标签与图表交互偏好（仅前端展示状态）
-    @Published var selectedTab: ControlBarTab = .system
+    // v2.0 快捷控制中心、多系统切换、无痕更新与模块化偏好
+    @Published var preferences = ControlBarPreferences()
+    @Published var quickControls: [QuickControlSnapshot] = []
+    @Published var allQuickControls: [QuickControlSnapshot] = []
+    @Published var bootSwitch = BootSwitchState()
+    @Published var updateStatus: UpdateCheckStatus = .idle
+    @Published var effectiveSamplingIntervalSec: TimeInterval = 2.0
+
+    // 顶部分段标签、内联自定义页与渐进式展开状态
+    @Published var selectedTab: ControlBarTab = .overview
+    @Published var isCustomizeMode: Bool = false
+    @Published var isOverviewDetailsExpanded: Bool = false
     @Published var selectedAudioSubTab: AudioStudioSubTab = .speaker
     @Published var selectedWindow: PowerHistoryWindow = .oneMinute
     @Published var showBatterySystemOverlay: Bool = true
@@ -86,7 +110,7 @@ final class TelemetryStore: ObservableObject {
     @Published var autoEcThermalAssistEnabled: Bool = true
 
     // 偏好与界面反馈
-    @Published var displayStyle: StatusBarDisplayStyle = .withCpuPower
+    @Published var displayStyle: StatusBarDisplayStyle = .withSysPower
     @Published var showNetSpeedInMenuBar: Bool = true
     @Published var autoRestoreOnLaunch: Bool = true
     @Published var launchAtLoginEnabled: Bool = false

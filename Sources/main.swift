@@ -5,10 +5,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let controller = AppController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // 演示模式下允许独立调试运行，常规模式严格防重复实例
-        let isDemo = ProcessInfo.processInfo.arguments.contains("--demo")
+        // 演示模式或离线截图自测模式允许独立运行，常规模式严格防重复实例
+        let args = ProcessInfo.processInfo.arguments
+        let isStandalone = args.contains("--demo")
+            || args.contains("--snapshot")
             || ProcessInfo.processInfo.environment["X1E_DEMO_MODE"] == "1"
-        if !isDemo, let bundleID = Bundle.main.bundleIdentifier {
+        if !isStandalone, let bundleID = Bundle.main.bundleIdentifier {
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             let others = running.filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
             if !others.isEmpty {

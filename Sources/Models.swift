@@ -20,6 +20,15 @@ struct BatteryTelemetry {
     var adapterWatts: Int = 0
     var adapterName: String = ""
 
+    /// 预计充满 / 剩余可用时间（分钟，<=0 或 >=65535 表示未知）
+    var timeToFullMin: Int = -1
+    var timeToEmptyMin: Int = -1
+    /// 适配器实测输入遥测（来自 AppleSmartBattery::PowerTelemetryData）
+    var inputVoltageMv: Int = 0
+    var inputCurrentMa: Int = 0
+    var inputPowerWatts: Double = 0
+    var systemLoadWatts: Double = 0
+
     /// 内核 debug.x1e_batt_limit 拆解后的停充/回充阈值（默认 100/95）
     var limitStopSoc: Int = 100
     var limitResumeSoc: Int = 95
@@ -51,6 +60,49 @@ struct BatteryTelemetry {
     /// 是否处于限充模式（停充阈值 < 100）
     var isLimited: Bool {
         limitStopSoc < 100
+    }
+
+    /// 是否处于 USB-PD 快充态（适配器额定 >= 18W 或实测输入/充电功率达标）
+    var isFastCharging: Bool {
+        guard externalConnected else { return false }
+        return adapterWatts >= 18 || inputPowerWatts >= 18.0 || powerWatts >= 15.0
+    }
+
+    /// 快充胶囊标签（如 "PD · 65W" 或 "USB-C · 45W"）
+    var fastChargeBadge: String? {
+        guard externalConnected else { return nil }
+        if adapterWatts > 0 {
+            return isFastCharging ? "PD · \(adapterWatts)W" : "\(adapterWatts)W"
+        }
+        if inputPowerWatts >= 1.0 {
+            return String(format: "PD · %.0fW", inputPowerWatts)
+        }
+        return nil
+    }
+
+    /// 人类可读的预计充满或剩余续航时长说明
+    var etaSummary: String? {
+        if isCharging, timeToFullMin > 0, timeToFullMin < 65535 {
+            if let text = Self.formatDurationMinutes(timeToFullMin) {
+                return "约 \(text)充满"
+            }
+        }
+        if !externalConnected, timeToEmptyMin > 0, timeToEmptyMin < 65535 {
+            if let text = Self.formatDurationMinutes(timeToEmptyMin) {
+                return "预计可用 \(text)"
+            }
+        }
+        return nil
+    }
+
+    private static func formatDurationMinutes(_ minutes: Int) -> String? {
+        guard minutes > 0, minutes < 65535 else { return nil }
+        let h = minutes / 60
+        let m = minutes % 60
+        if h > 0 {
+            return m > 0 ? "\(h)小时\(m)分" : "\(h)小时"
+        }
+        return "\(m)分钟"
     }
 
     /// 人类可读的当前充放电状态描述
@@ -141,6 +193,11 @@ struct ThermalTelemetry {
 
     /// 硬件直出 CPU 功率（mW，内核暴露 debug.x1e_cpu_power_mw 时自动填充）
     var hardwareCpuPowerMw: Int? = nil
+
+    // Wave 1/2 平台硬件诊断摘要（窗口关闭时按需跳过以节省 sysctl 次数）
+    var vpuStatusSummary: String = ""
+    var kernelThermalState: Int = 0
+    var usbIrqModeSummary: String = ""
 }
 
 // MARK: - CPU 实时功率与历史曲线数据结构
@@ -457,5 +514,165 @@ enum StatusBarDisplayStyle: String, CaseIterable, Identifiable {
         case .withCurrent: return "详细（电量 · 电流mA · 温度 · 风扇转速）"
         case .minimal: return "极简（仅电量与限充标记）"
         }
+    }
+}
+
+// MARK: - v2.0 模块化菜单栏、面板显隐与低频节能配置（向下兼容 v1.8.0 旧偏好平滑迁移）
+
+/// 菜单栏功耗指示格式
+enum MenuBarPowerMode: String, CaseIterable, Identifiable, Codable {
+    case none = "none"
+    case cpuOnly = "cpuOnly"
+    case sysAndCpu = "sysAndCpu"
+    case current = "current"
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .none: return "不显示"
+        case .cpuOnly: return "CPU 功耗"
+        case .sysAndCpu: return "整机/CPU"
+        case .current: return "电池电流"
+        }
+    }
+}
+
+/// 菜单栏各模块独立开关配置
+struct MenuBarItemFlags: Codable, Equatable {
+    var showBattery: Bool = true
+    var powerMode: MenuBarPowerMode = .sysAndCpu
+    var showCpuPercent: Bool = true
+    var showMemoryPercent: Bool = false
+    var showTemp: Bool = true
+    var showFan: Bool = true
+    var showNetwork: Bool = true
+    /// true=样式 A 粉紫/蔚蓝双行网速；false=单行紧凑主方向网速
+    var networkDualStacked: Bool = true
+}
+
+/// 系统概览页各 Bento 模块显隐配置
+struct PanelModuleFlags: Codable, Equatable {
+    var showAudioQuickBar: Bool = true
+    var showCpuAndMemory: Bool = true
+    var showNetwork: Bool = true
+    var showHardwareOverview: Bool = true
+    var showQuickControls: Bool = true
+    var showBootSwitch: Bool = true
+}
+
+/// 后台面板关闭时的低频刷新节拍选项（息屏/休眠时无论何值均彻底停采）
+enum RefreshIntervalOption: Int, CaseIterable, Identifiable, Codable {
+    case oneSecond = 1
+    case twoSeconds = 2
+    case fiveSeconds = 5
+    case tenSeconds = 10
+
+    var id: Int { rawValue }
+
+    var shortTitle: String {
+        self == .twoSeconds ? "2 秒(默认)" : "\(rawValue) 秒"
+    }
+
+    var seconds: TimeInterval {
+        TimeInterval(rawValue)
+    }
+}
+
+/// 单个快捷开关在面板与菜单栏的展示落位
+struct QuickControlPlacement: Codable, Equatable {
+    var showInPanel: Bool = true
+    var pinToMenuBar: Bool = false
+}
+
+/// v2.0 完整用户界面与行为偏好集合
+struct ControlBarPreferences: Codable, Equatable {
+    static let storageKey = "x1e.v2.preferences"
+
+    var menuBar = MenuBarItemFlags()
+    var panelModules = PanelModuleFlags()
+    var refreshInterval: RefreshIntervalOption = .twoSeconds
+    var defaultExpandOverviewDetails: Bool = false
+    var checkUpdatesDaily: Bool = true
+    var quickControlPlacements: [String: QuickControlPlacement] = ControlBarPreferences.defaultQuickControlPlacements()
+
+    static func defaultQuickControlPlacements() -> [String: QuickControlPlacement] {
+        [
+            "keep-awake": QuickControlPlacement(showInPanel: true, pinToMenuBar: false),
+            "reverse-mouse": QuickControlPlacement(showInPanel: true, pinToMenuBar: false),
+            "reverse-trackpad": QuickControlPlacement(showInPanel: true, pinToMenuBar: false),
+            "quick-cool": QuickControlPlacement(showInPanel: true, pinToMenuBar: false),
+            "mic-mute": QuickControlPlacement(showInPanel: true, pinToMenuBar: false),
+            "audio-bypass": QuickControlPlacement(showInPanel: true, pinToMenuBar: false)
+        ]
+    }
+
+    func placement(for controlId: String) -> QuickControlPlacement {
+        quickControlPlacements[controlId] ?? QuickControlPlacement(showInPanel: true, pinToMenuBar: false)
+    }
+
+    mutating func setPlacement(_ placement: QuickControlPlacement, for controlId: String) {
+        quickControlPlacements[controlId] = placement
+    }
+
+    /// 映射旧版 StatusBarDisplayStyle，实现 v1.8.0 用户升级零丢失无缝迁移
+    mutating func applyLegacyDisplayStyle(_ style: StatusBarDisplayStyle) {
+        menuBar.showBattery = true
+        switch style {
+        case .compact:
+            menuBar.powerMode = .none
+            menuBar.showTemp = true
+            menuBar.showFan = true
+        case .withCpuPower:
+            menuBar.powerMode = .cpuOnly
+            menuBar.showTemp = true
+            menuBar.showFan = true
+        case .withSysPower:
+            menuBar.powerMode = .sysAndCpu
+            menuBar.showTemp = true
+            menuBar.showFan = true
+        case .withCurrent:
+            menuBar.powerMode = .current
+            menuBar.showTemp = true
+            menuBar.showFan = true
+        case .minimal:
+            menuBar.powerMode = .none
+            menuBar.showTemp = false
+            menuBar.showFan = false
+            menuBar.showCpuPercent = false
+            menuBar.showMemoryPercent = false
+        }
+    }
+
+    /// 从 UserDefaults 加载配置；首次升至 v2.0 时自动迁移旧键 `displayStyle` 与 `showNetSpeedInMenuBar`
+    static func load(from defaults: UserDefaults = .standard) -> ControlBarPreferences {
+        if let data = defaults.data(forKey: storageKey),
+           var decoded = try? JSONDecoder().decode(ControlBarPreferences.self, from: data) {
+            // 补齐未来可能新增的快捷开关默认项
+            for (k, v) in defaultQuickControlPlacements() where decoded.quickControlPlacements[k] == nil {
+                decoded.quickControlPlacements[k] = v
+            }
+            return decoded
+        }
+
+        var prefs = ControlBarPreferences()
+        if let legacyRaw = defaults.string(forKey: "displayStyle"),
+           let legacyStyle = StatusBarDisplayStyle(rawValue: legacyRaw) {
+            prefs.applyLegacyDisplayStyle(legacyStyle)
+            // 保留旧习惯：如果旧用户选的是标准/功率样式，不强行加 CPU% 挤宽菜单栏；默认仅全新安装开 CPU%
+            prefs.menuBar.showCpuPercent = false
+        }
+        if defaults.object(forKey: "showNetSpeedInMenuBar") != nil {
+            prefs.menuBar.showNetwork = defaults.bool(forKey: "showNetSpeedInMenuBar")
+        }
+        return prefs
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+        // 同步回写旧开关键，便于脚本或旧版工具查询
+        defaults.set(menuBar.showNetwork, forKey: "showNetSpeedInMenuBar")
     }
 }

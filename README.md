@@ -1,12 +1,12 @@
-# Lenovo Yoga Slim 7x · X1EControlBar v1.8.0
+# Lenovo Yoga Slim 7x · X1EControlBar v2.0.0
 
 <p align="center">
   <strong>Lenovo Yoga Slim 7x (14Q8X9 / <code>83ED</code> · Snapdragon <code>X1E-78-100</code>) 原生 macOS 菜单栏一站式控制中心</strong><br/>
-  集电池 PMIC 限充 · <code>EC63-quiet55</code> 静音温控 · PLD 硬件分路实时曲线 · 样式 A 双行彩色实时网速 · 仿 SoundSource 四扬声器音效工坊 · RNNoise AI 降噪麦控制台于一体
+  深度融合 <code>ErhaiStatus</code> Bento 系统监控、快捷开关与零唤醒节能架构 · 集三栏控制中心 · 独立滚轮反转 · 保持唤醒 · 纯应用层多系统切换 · PMIC 限充 · <code>EC63-quiet55</code> · PLD 实测曲线 · 四扬声器音效工坊与 AI 降噪麦于一体
 </p>
 
 <p align="center">
-  <a href="https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar/releases/latest"><img src="https://img.shields.io/badge/Release-v1.8.0-2563eb?style=flat-square" alt="Release v1.8.0" /></a>
+  <a href="https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar/releases/latest"><img src="https://img.shields.io/badge/Release-v2.0.0-2563eb?style=flat-square" alt="Release v2.0.0" /></a>
   <img src="https://img.shields.io/badge/macOS-15%20%7C%2026%20%7C%2027-0f172a?style=flat-square&logo=apple" alt="macOS 15/26/27" />
   <img src="https://img.shields.io/badge/Arch-ARM64%20(X1E--78--100)-0891b2?style=flat-square" alt="ARM64 X1E-78-100" />
   <img src="https://img.shields.io/badge/Swift-5%20%C2%B7%20Zero%20Deps-f97316?style=flat-square&logo=swift&logoColor=white" alt="Pure Swift 5" />
@@ -33,7 +33,7 @@
 
 | 模块 | 对应仓库 / 组件 | 作用 | 是否必需 |
 | :--- | :--- | :--- | :---: |
-| **菜单栏控制中心** | 本仓库 (`X1EControlBar.app v1.8.0`) | 电源散热调校、PLD 实时曲线、实时双行网速、四扬声器 & AI 降噪麦可视化控制台 | **必需** |
+| **菜单栏控制中心** | 本仓库 (`X1EControlBar.app v2.0.0`) | 三栏 Bento 监控、快捷控制与独立滚轮反转、电源散热调校、PLD 实时曲线、实时双行网速、四扬声器 & AI 降噪麦控制台 | **必需** |
 | **四扬声器 DSP + AI 降噪麦驱动** | [iicto/X1EAudio-MicNS v2.2.0](https://github.com/iicto/X1EAudio-MicNS) | 提供 4 通道 LR4 主动分频 DSP、13 套音效预设、RNNoise 降噪麦与 0.15s 免密热加载 | 使用「音效工坊」必需 |
 | **硬件功放解封内核与引导** | [iicto/Snapdragon-Hackintosh (`integrated-20261221`)](https://github.com/iicto/Snapdragon-Hackintosh/tree/integrated-20261221) | 4 颗 WSA8845 功放高低音独立推力解封（低音 `+3.0 dB` / 高音 `0.0 dB`）、合盖唤醒音频修复与 PLD/EC sysctl | 推荐配套 |
 | **EC63 静音风扇固件** | 本仓库 `firmware/` 目录 | `EC 00.63.00` + `Mode 0x11` `55 °C` 零噪停转风扇曲线 + EC62 黄金回滚底包 | 可选增强 |
@@ -94,7 +94,7 @@
 ## 快速安装
 
 ### 方式一：直接下载 Release 预编译 ARM64 安装包（推荐）
-前往本仓库 [Releases](https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar/releases/latest) 下载 `X1EControlBar-v1.8.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
+前往本仓库 [Releases](https://github.com/iicto/Lenovo-Yoga-Slim-7x-X1EControlBar/releases/latest) 下载 `X1EControlBar-v2.0.0-arm64.zip`，解压后将 `X1EControlBar.app` 拖入 `/Applications/` 并打开即可。
 
 > 如需使用「音效工坊」的四扬声器 13 套预设与 AI 降噪麦热调，请同步从 [iicto/X1EAudio-MicNS Releases](https://github.com/iicto/X1EAudio-MicNS/releases/latest) 安装 `X1EAudio.driver v2.2.0`。
 
@@ -113,7 +113,7 @@ open -a /Applications/X1EControlBar.app
 
 ### 跨架构编译、非 Yoga Mac 演示模式与全套单测
 ```bash
-# 1. 运行全套 19 组单元测试（功率物理模型 + PLD/PSCI/防锯齿/CSV/BatteryGPU + 音效与 AI 降噪麦 + 实时网速）
+# 1. 运行全套 7 组单元测试（33 项断言：功率物理模型 + PLD/PSCI/CSV/BatteryGPU + 音效与降噪麦 + 实时网速 + 系统遥测 + Boot Mailbox + 菜单栏偏好）
 bash Tests/check.sh
 
 # 2. 在 Intel Mac 上为 Yoga Slim 7x 交叉编译 ARM64 版本
@@ -215,6 +215,11 @@ Lenovo-Yoga-Slim-7x-X1EControlBar/
 
 ## 版本演进
 
+- **v2.0.0**：
+  - **三栏 Bento 控制中心 + 内联自定义页**：升级为 `系统概览 | 功耗与散热 | 音效工坊` 顶部三栏，新增双列 CPU/内存 Bento 卡片（30 点折线图、三色内存条与压力等级）、实时网络双线折线图与 IPv4/报文统计、Wave 1 硬件总览（VPU33 / GPU Slumber / 显示 / 存储 / 运行时间）及渐进式展开/收起；延续非透明深空暗黑底板杜绝 Adreno GPU 毛玻璃闪烁；
+  - **Control Center 快捷开关与独立滚动反转**：内置 6 枚圆形开关（保持唤醒 / 鼠标反向 / 触控板反向 / 一键速冷 / 全局闭麦 / 音效直通），每项支持独立钉选到菜单栏；滚轮反转采用独立线程 `CGEventTap` + `dlsym` 动态 `IOHIDEventGetSenderID` 隔离外接鼠标与触控板，全关时零 Hook 零权限请求；
+  - **零唤醒双速调度 & 模块化菜单栏**：息屏/休眠/切用户彻底停采（0 定时器唤醒），后台待机默认 `2s` 低频刷新（支持 `1/2/5/10s`），前台/自适应/速冷/CSV 自动切回 `1s`；菜单栏支持自由拼装、宽度防抖、浅色高对比适配及旧版 `UserDefaults` 无损迁移；
+  - **纯应用层多系统切换 & 无痕更新/开源致谢**：原生编解码 4 KiB `X1EMBOX1`（IEEE CRC32 + `Mode=0` 墓碑取消 + `kAERestart`，零 ESP 修改），内置无痕 GitHub Releases 更新检查与「关于与开源致谢」窗口（附 `NOTICE` 全文）；补齐 3 组新单测（全套 7 组 33 项断言全绿）与 `--snapshot` 离线 PNG 截图自测模式；
 - **v1.8.0**：新增零子进程实时网速监控（BSD `NET_RT_IFLIST2` 64-bit 采样 + 32-bit 回绕/唤醒防尖峰 + 断网归零）、样式 A 双行彩色菜单栏（深色上行 `#EB88FF` / 下行 `#3EAAFF`、浅色高对比自适应与静止免重绘防 GPU 唤醒）及悬浮窗同色系实时网速卡片，补齐 `Tests/verify_net.swift` 6 组单元测试；
 - **v1.7.0**：整合 AI 降噪麦克风控制台（CoreAudio 一键切麦、HAL 全局硬闭麦、降噪干湿比/软限幅增益/柔和 VAD 门限/双麦模式 0.15s 免密热调）、电源页音麦双态快捷条与右键麦克风子菜单；
 - **v1.6.0**：融合仿 SoundSource 四扬声器「音效工坊」（13 套实听校准预设、自定义预设、四维精调、10 段 ISO 图形 EQ、WSA8845 高低音硬件 PA 遥测）；
@@ -223,7 +228,8 @@ Lenovo-Yoga-Slim-7x-X1EControlBar/
 
 ---
 
-## 致谢
+## 致谢与开源合规
+- 特别感谢 **[yzddmr6/ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus)**（`BSD-2-Clause-Patent` 许可，完整许可与版权声明见根目录 [NOTICE](NOTICE) 及应用内 `Contents/Resources/NOTICE` /「关于与开源致谢」窗口）为 `v2.0.0` 提供的 Bento 网格视觉灵感、Mach/BSD 零子进程系统遥测算法、独立鼠标/触控板滚动反转机制、息屏零唤醒双速调度、内联自定义页及无痕更新检查架构思路；
 - 感谢 [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) 为骁龙 X Elite macOS 生态奠定的内核与驱动基础；
 - 感谢 [Kanepan/X1EControlBar](https://github.com/Kanepan/X1EControlBar) 贡献的 Yoga PLD 硬件分路实测解析、`BatteryGPU` 离电节能、PSCI/memlat 诊断与 30 列 CSV 采样思路；
 - 感谢 [mccding/Snapdragon8Elite-Hackintosh](https://github.com/mccding/Snapdragon8Elite-Hackintosh) 与 Xiph.Org `RNNoise` 在实时降噪麦克风方向的开源贡献。

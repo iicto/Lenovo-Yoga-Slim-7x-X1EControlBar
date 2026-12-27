@@ -21,6 +21,16 @@ final class SystemBridge {
     // 演示模式虚拟状态（仅在 isDemoMode == true 时使用）
     private var demoNetRxTotal: UInt64 = 1_374_389_535
     private var demoNetTxTotal: UInt64 = 258_048_000
+    private var demoNetRxHistory: [Double] = [
+        420_000, 680_000, 1_120_000, 950_000, 1_850_000, 2_450_000, 3_200_000, 2_760_000,
+        1_980_000, 2_310_000, 2_890_000, 3_620_000, 4_120_000, 3_480_000, 2_950_000, 2_610_000,
+        2_180_000, 2_440_000, 3_050_000, 2_790_000, 2_480_000, 2_360_000, 2_520_000, 2_410_000
+    ]
+    private var demoNetTxHistory: [Double] = [
+        48_000, 72_000, 96_000, 84_000, 128_000, 165_000, 210_000, 190_000,
+        142_000, 158_000, 185_000, 240_000, 265_000, 215_000, 188_000, 176_000,
+        152_000, 168_000, 194_000, 186_000, 182_000, 179_000, 192_000, 189_000
+    ]
     private var demoMicUseNoiseReduced: Bool = true
     private var demoTick: Int = 0
     private var demoPldStamp: UInt64 = 41_450_000_000
@@ -122,6 +132,32 @@ final class SystemBridge {
             result.adapterName = (adapter["Name"] as? String) ?? ""
         }
 
+        // 解析预计充满与剩余放电时长（过滤 65535 未知 sentinel）
+        if let ttf = intValue(props["AvgTimeToFull"]), ttf > 0, ttf < 65535 {
+            result.timeToFullMin = ttf
+        }
+        if let tte = intValue(props["AvgTimeToEmpty"]), tte > 0, tte < 65535 {
+            result.timeToEmptyMin = tte
+        }
+
+        // 解析 PowerTelemetryData（输入电压/电流/输入功率/整机负载）
+        if let powerTel = props["PowerTelemetryData"] as? [String: Any] {
+            if let vin = intValue(powerTel["SystemVoltageIn"]), vin > 0 {
+                result.inputVoltageMv = vin
+            }
+            if let iin = signed32IntValue(powerTel["SystemCurrentIn"]) {
+                result.inputCurrentMa = abs(iin)
+            }
+            if let pin = intValue(powerTel["SystemPowerIn"]), pin > 0 {
+                result.inputPowerWatts = pin > 300 ? Double(pin) / 1000.0 : Double(pin)
+            } else if result.inputVoltageMv > 0 && result.inputCurrentMa > 0 {
+                result.inputPowerWatts = (Double(result.inputVoltageMv) * Double(result.inputCurrentMa)) / 1_000_000.0
+            }
+            if let load = intValue(powerTel["SystemLoad"]), load > 0 {
+                result.systemLoadWatts = load > 300 ? Double(load) / 1000.0 : Double(load)
+            }
+        }
+
         if let shipData = props["ShipChargeLimitData"] as? [String: Any] {
             result.shipLimitSupported = boolValue(shipData["ShipChargeLimitSupported"]) ?? false
             result.shipLimitEnabled = boolValue(shipData["ShipChargeLimitEnabled"]) ?? false
@@ -179,7 +215,7 @@ final class SystemBridge {
 
     // MARK: - 散热与 CPU/GPU 遥测读取（纯 sysctlbyname）
 
-    func readThermalTelemetry() -> ThermalTelemetry {
+    func readThermalTelemetry(includeDiagnostics: Bool = true) -> ThermalTelemetry {
         if isDemoMode {
             return makeDemoThermalTelemetry()
         }
@@ -212,15 +248,46 @@ final class SystemBridge {
         t.gpuOppLock = Int(readSysctlInt("debug.x1e_gpu_opp_lock") ?? 0)
         t.gpuSlumberMode = Int(readSysctlInt("debug.x1e_gpu_slumber") ?? 0)
 
-        t.idle = IdleStatus(readSysctlString("machdep.x1e_idle") ?? "")
-        if let raw = readSysctlString("debug.x1e_memlat_status") {
-            t.memoryRequests = raw.split(separator: " ").filter {
-                $0.hasPrefix("ddr=[") || $0.hasPrefix("llcc=[")
-            }.joined(separator: " ")
+        if includeDiagnostics {
+            t.idle = IdleStatus(readSysctlString("machdep.x1e_idle") ?? "")
+            if let raw = readSysctlString("debug.x1e_memlat_status") {
+                t.memoryRequests = raw.split(separator: " ").filter {
+                    $0.hasPrefix("ddr=[") || $0.hasPrefix("llcc=[")
+                }.joined(separator: " ")
+            }
+            if let vpuRaw = readSysctlString("debug.x1e_vpu_status"), !vpuRaw.isEmpty {
+                t.vpuStatusSummary = formatVpuSummary(vpuRaw)
+            }
+            if let thermState = readSysctlInt("debug.x1e_thermal_state") {
+                t.kernelThermalState = Int(thermState)
+            }
+            if let usbRaw = readSysctlString("debug.x1e_usb_irq"), !usbRaw.isEmpty {
+                t.usbIrqModeSummary = usbRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         }
         t.hardwareCpuPowerMw = readHardwareCpuPowerMw()
 
         return t
+    }
+
+    private func formatVpuSummary(_ raw: String) -> String {
+        var enc = "0"
+        var dec = "0"
+        var err = "0"
+        var freq = ""
+        for token in raw.split(separator: " ") {
+            let kv = token.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { continue }
+            switch kv[0] {
+            case "enc": enc = String(kv[1])
+            case "dec": dec = String(kv[1])
+            case "err", "errors": err = String(kv[1])
+            case "mhz", "freq_mhz": freq = "\(kv[1])MHz"
+            default: break
+            }
+        }
+        let core = "VPU33 · 解码 \(dec) / 编码 \(enc) · \(err) 错"
+        return freq.isEmpty ? core : "\(core) · \(freq)"
     }
 
     /// 探测内核是否暴露硬件级纯 CPU 功率（mW，不再混用 SoC 整包功率）
@@ -587,11 +654,11 @@ final class SystemBridge {
         networkMonitor.reset()
     }
 
-    func readNetworkTelemetry() -> NetworkTelemetry {
+    func readNetworkTelemetry(includeAddressDetail: Bool = true) -> NetworkTelemetry {
         if isDemoMode {
             return makeDemoNetworkTelemetry()
         }
-        return networkMonitor.sampleSystem()
+        return networkMonitor.sampleSystem(includeAddressDetail: includeAddressDetail)
     }
 
     // MARK: - 诊断快照导出
@@ -606,7 +673,8 @@ final class SystemBridge {
         autoModeNote: String = "关闭",
         ecAssistNote: String = "待命",
         cpuSnapshot: CpuLoadSnapshot? = nil,
-        network: NetworkTelemetry? = nil
+        network: NetworkTelemetry? = nil,
+        systemOverview: SystemOverviewSnapshot? = nil
     ) -> String {
         let formatter = ISO8601DateFormatter()
         let ts = formatter.string(from: Date())
@@ -649,8 +717,31 @@ final class SystemBridge {
             netSummary = "-"
         }
 
+        let sysSummary: String
+        if let sys = systemOverview {
+            let memUsed = SystemMetricsFormatter.formatBytes(sys.memory.usedBytes)
+            let memTotal = SystemMetricsFormatter.formatBytes(sys.memory.totalBytes)
+            let loadDesc = sys.cpu.loadValid
+                ? String(format: "%.2f / %.2f / %.2f", sys.cpu.loadAvg1, sys.cpu.loadAvg5, sys.cpu.loadAvg15)
+                : "-"
+            let diskDesc = sys.storage.valid
+                ? "\(SystemMetricsFormatter.formatBytes(sys.storage.usedBytes, decimalUnit: true)) / \(SystemMetricsFormatter.formatBytes(sys.storage.totalBytes, decimalUnit: true))"
+                : "-"
+            sysSummary = """
+            系统与运行: \(sys.osVersionSummary) (XNU \(sys.kernelRelease)) | 运行 \(SystemMetricsFormatter.formatUptime(sys.uptimeSeconds))
+            内存与压力: \(memUsed) / \(memTotal) (\(String(format: "%.0f%%", sys.memory.usedPercent))) | 压力 \(sys.memory.pressure.label) | Swap \(SystemMetricsFormatter.formatBytes(sys.memory.swapUsedBytes))
+            系统负载: \(loadDesc) | 显示 \(sys.display.summaryText) | 存储 \(diskDesc)
+            Wave1 硬件: VPU=\(t.vpuStatusSummary.isEmpty ? "-" : t.vpuStatusSummary) | 热压=\(t.kernelThermalState) | USB=\(t.usbIrqModeSummary.isEmpty ? "-" : t.usbIrqModeSummary)
+            """
+        } else {
+            sysSummary = "Wave1 硬件: VPU=\(t.vpuStatusSummary.isEmpty ? "-" : t.vpuStatusSummary) | 热压=\(t.kernelThermalState)"
+        }
+
         return """
-        === X1EControlBar v1.8.0 诊断快照 (\(ts)) ===
+        === X1EControlBar v2.0.0 诊断快照 (\(ts)) ===
+        [系统总览]
+        \(sysSummary)
+
         [策略与功耗概览]
         当前策略: \(strategy.shortTitle) (\(policyNote))
         功率来源: \(power.source.rawValue)\(power.pldHeld ? "（短保持帧）" : "")\(power.batteryClamped ? "（已按整机功耗自校验）" : "")
@@ -697,17 +788,25 @@ final class SystemBridge {
         let rxBps: Double
         let txBps: Double
         if phase < 3 {
-            rxBps = 240
-            txBps = 120
+            rxBps = 2_450_000 + Double(phase) * 140_000
+            txBps = 185_000 + Double(phase) * 12_000
         } else if phase < 8 {
-            rxBps = 3_565_158 + Double(phase) * 180_000
-            txBps = 131_072 + Double(phase) * 18_000
+            rxBps = 3_120_000 + Double(phase) * 160_000
+            txBps = 152_000 + Double(phase) * 16_000
         } else {
-            rxBps = 14_800_000 + Double(phase % 3) * 1_200_000
-            txBps = 620_000 + Double(phase % 3) * 85_000
+            rxBps = 4_850_000 + Double(phase % 3) * 420_000
+            txBps = 248_000 + Double(phase % 3) * 35_000
         }
         demoNetRxTotal &+= UInt64(rxBps)
         demoNetTxTotal &+= UInt64(txBps)
+        demoNetRxHistory.append(rxBps)
+        demoNetTxHistory.append(txBps)
+        if demoNetRxHistory.count > NetworkSpeedMonitor.maxHistoryPoints {
+            demoNetRxHistory.removeFirst(demoNetRxHistory.count - NetworkSpeedMonitor.maxHistoryPoints)
+        }
+        if demoNetTxHistory.count > NetworkSpeedMonitor.maxHistoryPoints {
+            demoNetTxHistory.removeFirst(demoNetTxHistory.count - NetworkSpeedMonitor.maxHistoryPoints)
+        }
         return NetworkTelemetry(
             rxBytesPerSec: rxBps,
             txBytesPerSec: txBps,
@@ -715,7 +814,14 @@ final class SystemBridge {
             totalTxBytes: demoNetTxTotal,
             activeInterface: "en0",
             isConnected: true,
-            hasValidDelta: true
+            hasValidDelta: true,
+            primaryKind: .wifi,
+            primaryIPv4: "192.168.1.226",
+            totalRxPackets: 1_284_310 + UInt64(demoTick * 92),
+            totalTxPackets: 402_118 + UInt64(demoTick * 31),
+            totalErrors: 0,
+            rxHistory: demoNetRxHistory,
+            txHistory: demoNetTxHistory
         )
     }
 
@@ -756,6 +862,11 @@ final class SystemBridge {
         b.fullyCharged = false
         b.adapterWatts = demoExternalConnected ? 65 : 0
         b.adapterName = demoExternalConnected ? "65W USB-C Power Adapter" : ""
+        b.inputVoltageMv = demoExternalConnected ? 20_000 : 0
+        b.inputCurrentMa = demoExternalConnected ? 280 : 0
+        b.inputPowerWatts = demoExternalConnected ? 5.6 : 0
+        b.timeToFullMin = demoExternalConnected ? -1 : -1
+        b.timeToEmptyMin = demoExternalConnected ? -1 : 515
         b.limitStopSoc = demoBatteryLimitStop
         b.limitResumeSoc = demoBatteryLimitResume
         b.shipLimitSupported = true
@@ -832,6 +943,9 @@ final class SystemBridge {
         t.gpuOppLock = demoGpuOppLock
         t.idle = IdleStatus("enabled=1 state=0x4 fallback=0 ok=\(14200 + demoTick * 38) err=0")
         t.memoryRequests = "ddr=[3192,1555,1555] llcc=[1066,806,806]"
+        t.vpuStatusSummary = "VPU33 · H264 / HEVC / AV1 · 0 错"
+        t.kernelThermalState = 0
+        t.usbIrqModeSummary = "USB Hybrid SPI 已激活"
         return t
     }
 

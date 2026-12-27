@@ -1,7 +1,28 @@
 import Darwin
 import Foundation
+import IOKit
+import SystemConfiguration
 
 // MARK: - 网络流量原始采样与实时遥测数据结构
+
+/// 主活跃物理接口链路类型
+enum NetworkLinkKind: String, Equatable {
+    case none = "无连接"
+    case wifi = "Wi-Fi"
+    case ethernet = "以太网"
+    case usb = "USB 网络"
+    case cellular = "蜂窝网络"
+
+    var symbolName: String {
+        switch self {
+        case .wifi: return "wifi"
+        case .ethernet: return "network"
+        case .usb: return "cable.connector"
+        case .cellular: return "antenna.radiowaves.left.and.right"
+        case .none: return "wifi.slash"
+        }
+    }
+}
 
 /// 单个网卡接口的原始累计字节快照（供真机读取与单元测试注入）
 struct NetworkInterfaceCounter: Equatable {
@@ -13,6 +34,9 @@ struct NetworkInterfaceCounter: Equatable {
     let txBytes: UInt64
     /// 是否来自 32-bit 计数器（true 时启用 32-bit 无符号回绕保护）
     let is32BitCounter: Bool
+    let rxPackets: UInt64
+    let txPackets: UInt64
+    let errors: UInt64
 
     init(
         name: String,
@@ -21,7 +45,10 @@ struct NetworkInterfaceCounter: Equatable {
         hasIPAddress: Bool = true,
         rxBytes: UInt64,
         txBytes: UInt64,
-        is32BitCounter: Bool = false
+        is32BitCounter: Bool = false,
+        rxPackets: UInt64 = 0,
+        txPackets: UInt64 = 0,
+        errors: UInt64 = 0
     ) {
         self.name = name
         self.isUpAndRunning = isUpAndRunning
@@ -30,6 +57,9 @@ struct NetworkInterfaceCounter: Equatable {
         self.rxBytes = rxBytes
         self.txBytes = txBytes
         self.is32BitCounter = is32BitCounter
+        self.rxPackets = rxPackets
+        self.txPackets = txPackets
+        self.errors = errors
     }
 }
 
@@ -49,6 +79,17 @@ struct NetworkTelemetry: Equatable {
     var isConnected: Bool = false
     /// 本次采样是否已完成基线建立（首帧或唤醒首帧为 false）
     var hasValidDelta: Bool = false
+    /// 主活跃接口类型（Wi-Fi / 以太网 / USB / 蜂窝）
+    var primaryKind: NetworkLinkKind = .none
+    /// 主活跃接口可路由 IPv4 地址（仅在展开详情时按需填充）
+    var primaryIPv4: String = ""
+    /// 累计收发报文与错误总数
+    var totalRxPackets: UInt64 = 0
+    var totalTxPackets: UInt64 = 0
+    var totalErrors: UInt64 = 0
+    /// 最近 30 点下行/上行速率历史（Bytes/s，供双线折线图绘制）
+    var rxHistory: [Double] = []
+    var txHistory: [Double] = []
 
     /// 紧凑样式 A 上行文本（如 "0K" / "128K" / "3.4M"）
     var compactTxText: String {
@@ -154,9 +195,10 @@ enum NetworkSpeedFormatter {
 
 /// 通过 Darwin 原生 sysctl(NET_RT_IFLIST2) 读取 64-bit 物理网卡字节计数，并内置 32-bit 回绕与唤醒防尖峰保护
 final class NetworkSpeedMonitor {
-    /// 合法采样时间间隔上下限：超出 5s 视作休眠/挂起断点，仅重建基线防止唤醒后出现假峰值
+    /// 合法采样时间间隔上下限：支持 1/2/5/10s 低频采样，超出 15s 视作休眠/挂起断点重建基线防假峰值
     static let minValidIntervalSec: TimeInterval = 0.1
-    static let maxValidIntervalSec: TimeInterval = 5.0
+    static let maxValidIntervalSec: TimeInterval = 15.0
+    static let maxHistoryPoints: Int = 30
     /// 32-bit 回绕保护单秒合理增量上限（1.5 GB/s）；超过则视为驱动重置归零而非真实回绕
     static let maxPlausible32BitWrapDelta: UInt64 = 1_500_000_000
 
@@ -169,11 +211,17 @@ final class NetworkSpeedMonitor {
     private var lastTimestamp: TimeInterval?
     private var lastCounters: [String: BaselineEntry] = [:]
     private var lastActiveInterface: String = ""
+    private var rxHistory: [Double] = []
+    private var txHistory: [Double] = []
+    private var interfaceKindCache: [String: NetworkLinkKind] = [:]
+    private var lastCachedIPv4Interface: String = ""
+    private var lastCachedIPv4: String = ""
 
     /// 休眠前或唤醒后调用：清空旧基线，确保醒来首帧不闪出异常大速率
     func reset() {
         lastTimestamp = nil
         lastCounters.removeAll()
+        interfaceKindCache.removeAll()
     }
 
     /// 判定接口是否为需统计的物理联网接口（保留 en* 与蜂窝 pdp_ip*，过滤 lo0/utun/awdl/llw/bridge 等防重复计数）
@@ -206,9 +254,40 @@ final class NetworkSpeedMonitor {
     }
 
     /// 从当前 macOS 系统实时采样一次（优先 NET_RT_IFLIST2 64-bit 计数，失败时自动降级 getifaddrs）
-    func sampleSystem(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> NetworkTelemetry {
+    func sampleSystem(
+        at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        includeAddressDetail: Bool = true
+    ) -> NetworkTelemetry {
         let counters = Self.readSystemInterfaces()
-        return sample(counters: counters, at: now)
+        var tel = sample(counters: counters, at: now)
+        if tel.isConnected && !tel.activeInterface.isEmpty {
+            tel.primaryKind = kindOfInterface(tel.activeInterface)
+            if includeAddressDetail {
+                let ip = Self.readPrimaryIPv4(preferredInterface: tel.activeInterface)
+                lastCachedIPv4Interface = tel.activeInterface
+                lastCachedIPv4 = ip
+                tel.primaryIPv4 = ip
+            } else if lastCachedIPv4Interface == tel.activeInterface {
+                tel.primaryIPv4 = lastCachedIPv4
+            }
+        } else {
+            tel.primaryKind = .none
+            tel.primaryIPv4 = ""
+            lastCachedIPv4Interface = ""
+            lastCachedIPv4 = ""
+        }
+        return tel
+    }
+
+    private func appendHistory(rx: Double, tx: Double) {
+        rxHistory.append(max(0.0, rx))
+        txHistory.append(max(0.0, tx))
+        if rxHistory.count > Self.maxHistoryPoints {
+            rxHistory.removeFirst(rxHistory.count - Self.maxHistoryPoints)
+        }
+        if txHistory.count > Self.maxHistoryPoints {
+            txHistory.removeFirst(txHistory.count - Self.maxHistoryPoints)
+        }
     }
 
     /// 基于给定接口快照与单调时间戳执行一次差分计算（纯逻辑，便于单元测试精确覆盖）
@@ -222,6 +301,7 @@ final class NetworkSpeedMonitor {
         if physicalActive.isEmpty || !hasAnyIP {
             reset()
             lastActiveInterface = ""
+            appendHistory(rx: 0, tx: 0)
             return NetworkTelemetry(
                 rxBytesPerSec: 0,
                 txBytesPerSec: 0,
@@ -229,7 +309,14 @@ final class NetworkSpeedMonitor {
                 totalTxBytes: 0,
                 activeInterface: "",
                 isConnected: false,
-                hasValidDelta: false
+                hasValidDelta: false,
+                primaryKind: .none,
+                primaryIPv4: "",
+                totalRxPackets: 0,
+                totalTxPackets: 0,
+                totalErrors: 0,
+                rxHistory: rxHistory,
+                txHistory: txHistory
             )
         }
 
@@ -237,12 +324,18 @@ final class NetworkSpeedMonitor {
         let connectedList = physicalActive.filter { $0.hasIPAddress }
         var totalRx: UInt64 = 0
         var totalTx: UInt64 = 0
+        var totalRxPkts: UInt64 = 0
+        var totalTxPkts: UInt64 = 0
+        var totalErrs: UInt64 = 0
         var nextCounters: [String: BaselineEntry] = [:]
         nextCounters.reserveCapacity(connectedList.count)
 
         for iface in connectedList {
             totalRx &+= iface.rxBytes
             totalTx &+= iface.txBytes
+            totalRxPkts &+= iface.rxPackets
+            totalTxPkts &+= iface.txPackets
+            totalErrs &+= iface.errors
             nextCounters[iface.name] = BaselineEntry(
                 rxBytes: iface.rxBytes,
                 txBytes: iface.txBytes,
@@ -302,6 +395,7 @@ final class NetworkSpeedMonitor {
 
         let rxSpeed = isIntervalValid ? Double(sumDeltaRx) / dt! : 0.0
         let txSpeed = isIntervalValid ? Double(sumDeltaTx) / dt! : 0.0
+        appendHistory(rx: rxSpeed, tx: txSpeed)
 
         return NetworkTelemetry(
             rxBytesPerSec: rxSpeed,
@@ -310,8 +404,124 @@ final class NetworkSpeedMonitor {
             totalTxBytes: totalTx,
             activeInterface: chosenIface,
             isConnected: true,
-            hasValidDelta: isIntervalValid
+            hasValidDelta: isIntervalValid,
+            primaryKind: chosenIface.hasPrefix("pdp_ip") ? .cellular : .wifi,
+            primaryIPv4: "",
+            totalRxPackets: totalRxPkts,
+            totalTxPackets: totalTxPkts,
+            totalErrors: totalErrs,
+            rxHistory: rxHistory,
+            txHistory: txHistory
         )
+    }
+
+    // MARK: - 网卡接口类型识别与主活跃口 IPv4 提取
+
+    private func kindOfInterface(_ bsdName: String) -> NetworkLinkKind {
+        if let cached = interfaceKindCache[bsdName] {
+            return cached
+        }
+        let kind = Self.classifyInterface(bsdName)
+        interfaceKindCache[bsdName] = kind
+        return kind
+    }
+
+    private static func classifyInterface(_ bsdName: String) -> NetworkLinkKind {
+        if bsdName.hasPrefix("pdp_ip") {
+            return .cellular
+        }
+        if let all = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] {
+            for iface in all {
+                guard let name = SCNetworkInterfaceGetBSDName(iface) as String?, name == bsdName else { continue }
+                if let type = SCNetworkInterfaceGetInterfaceType(iface) {
+                    if CFEqual(type, kSCNetworkInterfaceTypeIEEE80211) {
+                        return .wifi
+                    }
+                    if CFEqual(type, kSCNetworkInterfaceTypeWWAN) {
+                        return .cellular
+                    }
+                }
+                break
+            }
+        }
+
+        // 通过 IORegistry 父级链路检测 USB 网卡（参照 ErhaiStatus IOUSBHostDevice 向上遍历）
+        if let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName) {
+            let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+            if service != 0 {
+                defer { IOObjectRelease(service) }
+                if conformsUpward(service: service, className: "IO80211Interface") ||
+                   conformsUpward(service: service, className: "IO80211Controller") {
+                    return .wifi
+                }
+                if conformsUpward(service: service, className: "IOUSBHostDevice") {
+                    return .usb
+                }
+            }
+        }
+        return .ethernet
+    }
+
+    private static func conformsUpward(service: io_registry_entry_t, className: String) -> Bool {
+        var current: io_registry_entry_t = service
+        IOObjectRetain(current)
+        defer { IOObjectRelease(current) }
+
+        for _ in 0..<16 {
+            if IOObjectConformsTo(current, className) != 0 {
+                return true
+            }
+            var parent: io_registry_entry_t = 0
+            let kr = IORegistryEntryGetParentEntry(current, kIOServicePlane, &parent)
+            if kr != KERN_SUCCESS || parent == 0 {
+                break
+            }
+            IOObjectRelease(current)
+            current = parent
+        }
+        return false
+    }
+
+    /// 提取主活跃物理接口的可路由 IPv4 地址（优先匹配主口并过滤 169.254.x.x 链路本地地址）
+    static func readPrimaryIPv4(preferredInterface: String) -> String {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else {
+            return ""
+        }
+        defer { freeifaddrs(first) }
+
+        var bestRank = 0
+        var bestIP = ""
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let ptr = cursor {
+            let ifa = ptr.pointee
+            let flags = Int32(ifa.ifa_flags)
+            if (flags & IFF_UP) != 0,
+               (flags & IFF_RUNNING) != 0,
+               (flags & IFF_LOOPBACK) == 0,
+               let addr = ifa.ifa_addr,
+               Int32(addr.pointee.sa_family) == AF_INET {
+                let name = String(cString: ifa.ifa_name)
+                if isPhysicalInterface(name: name, isLoopback: false) {
+                    var sin = sockaddr_in()
+                    memcpy(&sin, addr, MemoryLayout<sockaddr_in>.size)
+                    var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    var addrVal = sin.sin_addr
+                    if inet_ntop(AF_INET, &addrVal, &ipBuf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                        let ip = String(cString: ipBuf)
+                        let routable = !ip.hasPrefix("169.254.")
+                        let isPreferred = (!preferredInterface.isEmpty && name == preferredInterface)
+                        let rank = (isPreferred ? 4 : 0) + (routable ? 2 : 0) + 1
+                        if rank > bestRank {
+                            bestRank = rank
+                            bestIP = ip
+                        }
+                    }
+                }
+            }
+            cursor = ifa.ifa_next
+        }
+        return bestIP
     }
 
     // MARK: - Darwin 底层零子进程读取（sysctl NET_RT_IFLIST2 64-bit + getifaddrs IP 状态辅助）
@@ -409,7 +619,10 @@ final class NetworkSpeedMonitor {
                                 hasIPAddress: ipInterfaces.contains(name),
                                 rxBytes: msg.ifm_data.ifi_ibytes,
                                 txBytes: msg.ifm_data.ifi_obytes,
-                                is32BitCounter: false
+                                is32BitCounter: false,
+                                rxPackets: msg.ifm_data.ifi_ipackets,
+                                txPackets: msg.ifm_data.ifi_opackets,
+                                errors: msg.ifm_data.ifi_ierrors &+ msg.ifm_data.ifi_oerrors
                             )
                         )
                     }
@@ -447,7 +660,10 @@ final class NetworkSpeedMonitor {
                         hasIPAddress: ipInterfaces.contains(name),
                         rxBytes: UInt64(data.ifi_ibytes),
                         txBytes: UInt64(data.ifi_obytes),
-                        is32BitCounter: true
+                        is32BitCounter: true,
+                        rxPackets: UInt64(data.ifi_ipackets),
+                        txPackets: UInt64(data.ifi_opackets),
+                        errors: UInt64(data.ifi_ierrors) &+ UInt64(data.ifi_oerrors)
                     )
                 )
             }

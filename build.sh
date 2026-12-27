@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-# 在本地或 Yoga 远端构建 X1EControlBar.app v1.8.0（纯 SwiftUI + AppKit 原生菜单栏应用）
+# 在本地或 Yoga 远端构建 X1EControlBar.app v2.0.0（纯 SwiftUI + AppKit 原生菜单栏控制中心）
 APP_NAME="X1EControlBar"
+APP_VERSION="2.0.0"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="${BUILD_DIR_OVERRIDE:-${SCRIPT_DIR}/build}"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
@@ -14,6 +15,16 @@ rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RES_DIR}"
 
 cp "${SCRIPT_DIR}/Resources/Info.plist" "${CONTENTS_DIR}/Info.plist"
+if [ -f "${SCRIPT_DIR}/NOTICE" ]; then
+    cp "${SCRIPT_DIR}/NOTICE" "${RES_DIR}/NOTICE"
+fi
+
+# 写入当前 Git 短提交哈希供「关于、更新与开源致谢」窗口展示
+GIT_COMMIT="$(git -C "${SCRIPT_DIR}" rev-parse --short HEAD 2>/dev/null || true)"
+if [ -n "${GIT_COMMIT}" ]; then
+    /usr/libexec/PlistBuddy -c "Delete :X1EGitCommit" "${CONTENTS_DIR}/Info.plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :X1EGitCommit string ${GIT_COMMIT}" "${CONTENTS_DIR}/Info.plist"
+fi
 
 ARCH="${TARGET_ARCH:-$(uname -m)}"
 # 默认使用 macosx15.0 作为最低部署目标，编译产物可同时原生兼容 macOS 15 / 26 / 27
@@ -46,9 +57,12 @@ EOF
     EXTRA_SWIFTC_ARGS+=(-vfsoverlay "${VFS_TMP_DIR}/clt_fix.yaml")
 fi
 
-echo "== 编译 ${APP_NAME} v1.8.0 (${TARGET_TRIPLE}) =="
+CPU_JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+echo "== 编译 ${APP_NAME} v${APP_VERSION} (${TARGET_TRIPLE}, ${CPU_JOBS} 核并发) =="
 swiftc \
     -O \
+    -whole-module-optimization \
+    -num-threads "${CPU_JOBS}" \
     -swift-version 5 \
     -target "${TARGET_TRIPLE}" \
     -module-cache-path "/tmp/x1e_swift_modcache_${ARCH}" \
@@ -57,18 +71,30 @@ swiftc \
     -framework SwiftUI \
     -framework Combine \
     -framework CoreAudio \
+    -framework CoreGraphics \
+    -framework CoreServices \
+    -framework ApplicationServices \
+    -framework SystemConfiguration \
+    -framework Security \
     -framework IOKit \
     -framework ServiceManagement \
     "${SCRIPT_DIR}/Sources/YogaPower.swift" \
     "${SCRIPT_DIR}/Sources/Models.swift" \
+    "${SCRIPT_DIR}/Sources/SystemMetricsCollector.swift" \
     "${SCRIPT_DIR}/Sources/NetworkSpeedMonitor.swift" \
     "${SCRIPT_DIR}/Sources/AudioStudio.swift" \
     "${SCRIPT_DIR}/Sources/AutoGovernor.swift" \
     "${SCRIPT_DIR}/Sources/CpuPowerEstimator.swift" \
     "${SCRIPT_DIR}/Sources/SystemBridge.swift" \
+    "${SCRIPT_DIR}/Sources/QuickControlsManager.swift" \
+    "${SCRIPT_DIR}/Sources/BootSwitchManager.swift" \
+    "${SCRIPT_DIR}/Sources/UpdateChecker.swift" \
+    "${SCRIPT_DIR}/Sources/MenuBarRenderer.swift" \
     "${SCRIPT_DIR}/Sources/TelemetryStore.swift" \
     "${SCRIPT_DIR}/Sources/PowerCurveView.swift" \
     "${SCRIPT_DIR}/Sources/AudioStudioView.swift" \
+    "${SCRIPT_DIR}/Sources/BentoOverviewCards.swift" \
+    "${SCRIPT_DIR}/Sources/CustomizeView.swift" \
     "${SCRIPT_DIR}/Sources/DashboardView.swift" \
     "${SCRIPT_DIR}/Sources/AppController.swift" \
     "${SCRIPT_DIR}/Sources/main.swift" \
